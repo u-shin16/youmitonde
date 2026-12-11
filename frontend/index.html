@@ -165,6 +165,20 @@
         フォロー返し忘れはなさそうです👍
       </p>
     </section>
+
+    <div id="saved-panel" class="bulk-panel saved-panel">
+      <button type="button" id="saved-toggle" class="disclosure-toggle">保存済みの片思いリスト（連携用）</button>
+      <div id="saved-body" hidden>
+        <p class="saved-note">連携APIから保存されたリストを、note IDごとに表示します。見るには連携用のトークンが必要です。</p>
+        <form id="saved-form" class="saved-form" autocomplete="off">
+          <input id="saved-note-id" type="text" placeholder="note ID" required>
+          <input id="saved-token" type="password" placeholder="連携用トークン" autocomplete="off" required>
+          <button type="submit" id="saved-button">表示する</button>
+        </form>
+        <p id="saved-status" class="status" hidden></p>
+        <ul id="saved-list" class="account-list"></ul>
+      </div>
+    </div>
   </div>
 
   <footer class="app-footer">
@@ -199,5 +213,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="script.js"></script>
+  <script src="saved.js"></script>
 </body>
 </html>

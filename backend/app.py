@@ -1,7 +1,10 @@
+import hmac
 import io
+import json
 import logging
 import os
 import re
+import sqlite3
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -1017,6 +1020,242 @@ def follow():
     if error:
         return error
     return jsonify({"results": perform_follow_action(cookie_header, targets, "POST")})
+
+
+# ---------------------------------------------------------------------------
+# 連携API（片思いの照合と保存）
+#
+# Cookie方式はnote.comのhttpOnly Cookieを人が貼る必要があり、自動化できない。
+# そこで、フォロー中／フォロワーの一覧を外から受け取って照合する入口を別に用意する。
+# 呼べるのはトークンを知っている相手だけ。トークンの値はコードにもgitにも置かず、
+# 環境変数 MITONDE_API_TOKEN から読む（リポジトリ直下の .env にも書ける）。
+# ---------------------------------------------------------------------------
+
+REPO_DIR = os.path.abspath(os.path.join(BASE_DIR, ".."))
+API_TOKEN_ENV = "MITONDE_API_TOKEN"
+DATA_DIR_ENV = "MITONDE_DATA_DIR"
+MAX_SUBMITTED_ACCOUNTS = MAX_FOLLOW_LIST_ITEMS
+NOTE_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def load_dotenv_file(path):
+    """KEY=VALUE 形式の .env を読み、まだ設定されていない環境変数だけ埋める。
+
+    本番はsystemdのEnvironmentFileで渡される想定なので、そちらを優先し上書きしない。
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key.startswith("export "):
+            key = key[len("export "):].strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+load_dotenv_file(os.path.join(REPO_DIR, ".env"))
+
+
+def configured_api_token():
+    return (os.environ.get(API_TOKEN_ENV) or "").strip()
+
+
+def request_api_token():
+    auth = request.headers.get("Authorization") or ""
+    if auth.lower().startswith("bearer "):
+        return auth[len("bearer "):].strip()
+    return (request.headers.get("X-Mitonde-Token") or "").strip()
+
+
+def require_api_token():
+    """トークンが一致しなければエラー応答を返す。一致すればNone。"""
+    expected = configured_api_token()
+    if not expected:
+        # トークン未設定のまま公開されても、誰でも呼べる状態にはしない。
+        return jsonify({"error": "連携APIは無効です（トークンが設定されていません）"}), 503
+    given = request_api_token()
+    if not given or not hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8")):
+        return jsonify({"error": "認証に失敗しました"}), 401
+    return None
+
+
+def kataomoi_db_path():
+    data_dir = os.environ.get(DATA_DIR_ENV) or os.path.join(REPO_DIR, "data")
+    os.makedirs(data_dir, exist_ok=True)
+    return os.path.join(data_dir, "kataomoi.sqlite3")
+
+
+def kataomoi_db():
+    conn = sqlite3.connect(kataomoi_db_path(), timeout=10)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS kataomoi_results (
+            note_id TEXT PRIMARY KEY,
+            accounts TEXT NOT NULL,
+            following_count INTEGER NOT NULL,
+            follower_count INTEGER NOT NULL,
+            saved_at TEXT NOT NULL
+        )
+        """
+    )
+    return conn
+
+
+def submitted_account(raw):
+    """一覧の1件を {urlname, name, key} にそろえる。読めなければNone。
+
+    文字列（note ID）でも、{"urlname": ..., "name": ..., "key": ...} の形でも受け取る。
+    """
+    if isinstance(raw, str):
+        urlname = normalize_username(raw)
+        name = None
+        key = None
+    elif isinstance(raw, dict):
+        urlname = normalize_username(str(raw.get("urlname") or raw.get("noteId") or raw.get("id") or ""))
+        name = raw.get("name") or raw.get("nickname")
+        key = raw.get("key")
+    else:
+        return None
+    if not urlname or not NOTE_ID_PATTERN.match(urlname):
+        return None
+    return {
+        "urlname": urlname,
+        "name": str(name)[:200] if name else urlname,
+        "key": str(key)[:64] if key else None,
+    }
+
+
+def parse_submitted_list(payload, field):
+    raw = payload.get(field)
+    if not isinstance(raw, list):
+        return None, f"{field} は配列で送ってください"
+    if len(raw) > MAX_SUBMITTED_ACCOUNTS:
+        return None, f"{field} は{MAX_SUBMITTED_ACCOUNTS}件までです"
+    accounts = []
+    seen = set()
+    for item in raw:
+        account = submitted_account(item)
+        if account is None:
+            continue
+        ident = account["urlname"].lower()
+        if ident in seen:
+            continue
+        seen.add(ident)
+        accounts.append(account)
+    return accounts, None
+
+
+def compute_kataomoi(followings, followers):
+    """フォロー中なのにフォロワーにいない人。note IDは大文字小文字を区別せずに比べる。"""
+    follower_ids = {account["urlname"].lower() for account in followers}
+    result = [
+        {
+            "urlname": account["urlname"],
+            "name": account["name"],
+            "key": account["key"],
+            "noteUrl": f"https://note.com/{account['urlname']}",
+        }
+        for account in followings
+        if account["urlname"].lower() not in follower_ids
+    ]
+    result.sort(key=lambda account: account["urlname"].lower())
+    return result
+
+
+def kataomoi_payload(note_id, accounts, following_count, follower_count, saved_at):
+    return {
+        "noteId": note_id,
+        "count": len(accounts),
+        "kataomoi": accounts,
+        "followingCount": following_count,
+        "followerCount": follower_count,
+        "savedAt": saved_at,
+    }
+
+
+@app.post("/api/kataomoi")
+def save_kataomoi():
+    error = require_api_token()
+    if error:
+        return error
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "JSONで送ってください"}), 400
+
+    note_id = normalize_username(str(payload.get("noteId") or ""))
+    if not note_id or not NOTE_ID_PATTERN.match(note_id):
+        return jsonify({"error": "noteId が正しくありません"}), 400
+
+    followings, err = parse_submitted_list(payload, "followings")
+    if err:
+        return jsonify({"error": err}), 400
+    followers, err = parse_submitted_list(payload, "followers")
+    if err:
+        return jsonify({"error": err}), 400
+
+    accounts = compute_kataomoi(followings, followers)
+    saved_at = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    conn = kataomoi_db()
+    try:
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO kataomoi_results (note_id, accounts, following_count, follower_count, saved_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(note_id) DO UPDATE SET
+                    accounts = excluded.accounts,
+                    following_count = excluded.following_count,
+                    follower_count = excluded.follower_count,
+                    saved_at = excluded.saved_at
+                """,
+                (note_id.lower(), json.dumps(accounts, ensure_ascii=False), len(followings), len(followers), saved_at),
+            )
+    finally:
+        conn.close()
+
+    app.logger.info(
+        "kataomoi保存 note_id=%s フォロー中=%s フォロワー=%s 片思い=%s",
+        note_id,
+        len(followings),
+        len(followers),
+        len(accounts),
+    )
+    return jsonify(kataomoi_payload(note_id.lower(), accounts, len(followings), len(followers), saved_at))
+
+
+@app.get("/api/kataomoi/<note_id>")
+def get_kataomoi(note_id):
+    error = require_api_token()
+    if error:
+        return error
+
+    note_id = normalize_username(note_id)
+    if not note_id or not NOTE_ID_PATTERN.match(note_id):
+        return jsonify({"error": "noteId が正しくありません"}), 400
+
+    conn = kataomoi_db()
+    try:
+        row = conn.execute(
+            "SELECT accounts, following_count, follower_count, saved_at FROM kataomoi_results WHERE note_id = ?",
+            (note_id.lower(),),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    if row is None:
+        return jsonify({"error": f"「{note_id}」の保存済みリストはありません"}), 404
+
+    accounts_json, following_count, follower_count, saved_at = row
+    return jsonify(kataomoi_payload(note_id.lower(), json.loads(accounts_json), following_count, follower_count, saved_at))
 
 
 @app.get("/extension.zip")
