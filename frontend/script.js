@@ -507,16 +507,9 @@ function createAccountPanel({
       emptyEl.classList.remove("warning");
 
       if (newAccounts.length === 0) {
+        // 該当者がいないときは「ここに何が出るか」だけを書く。人数や範囲の説明は出さない
+        // （「全員フォローバック済み」とも言い切らないので、見えていない人がいても嘘にならない）。
         sectionEl.hidden = true;
-        const notes = [];
-        if (scopeNote) notes.push(`${scopeNote}この範囲には該当者はいませんでした。`);
-        if (unknownCount > 0) {
-          notes.push(`${unknownCount.toLocaleString()}人はnote.com側の制限で確認できませんでした。`);
-        }
-        if (notes.length > 0) {
-          emptyEl.textContent = notes.join("");
-          emptyEl.classList.add("warning");
-        }
         emptyEl.hidden = false;
         countEl.textContent = "";
         return false;
@@ -551,8 +544,8 @@ function createAccountPanel({
       listEl.innerHTML = "";
       sectionEl.hidden = true;
       countEl.textContent = "";
-      emptyEl.textContent = message;
-      emptyEl.classList.add("warning");
+      emptyEl.textContent = defaultEmptyText;
+      emptyEl.classList.remove("warning");
       emptyEl.hidden = false;
       updateButtonState();
       return false;
@@ -877,7 +870,7 @@ function renderResult(data) {
       );
     }
     cappedWarning.textContent = checked.length
-      ? `⚠️ note.com側の上限により、途中までしか確認できていません（${checked.join("、")}）。下の一覧はこの範囲での結果です。` +
+      ? `note.com側の上限により、途中までしか確認できていません（${checked.join("、")}）。下の一覧はこの範囲での結果です。` +
         "note.comが一覧を1,000人ぶんまでしか返さないためで、これはnote.comの仕様です（note.comのサイト上でも1,000人より先はたどれません）。"
       : cappedWarningDefaultText;
     cappedWarning.hidden = false;
