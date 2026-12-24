@@ -18,10 +18,6 @@ const crawlSearchButton = document.getElementById("crawl-search-button");
 const crawlSearchStatus = document.getElementById("crawl-search-status");
 const crawlLive = document.getElementById("crawl-live");
 const crawlProgress = document.getElementById("crawl-progress");
-const crawlOneWayList = document.getElementById("crawl-oneway-list");
-const crawlOneWayCount = document.getElementById("crawl-oneway-count");
-const crawlFollowBackList = document.getElementById("crawl-followback-list");
-const crawlFollowBackCount = document.getElementById("crawl-followback-count");
 const CRAWL_MIN_EXTENSION_VERSION = "1.3"; // 「たどって探す」が入った拡張機能の版
 let checkedUrlname = null; // いま結果を表示しているnote ID
 const toastEl = document.getElementById("toast");
@@ -1001,9 +997,8 @@ deepSearchButton.addEventListener("click", async () => {
 // ログイン中に他人の一覧を読むと、並んでいる1人ずつに自分との関係が付いてくる。
 // 通信はすべて拡張機能（利用者自身のChrome）から、読み取りだけで送る。
 //
-// 探している間は説明を引っ込めて、「いま何人まで確認したか」と「見つかった人」だけを出す。
-// 解除などの操作は下の一覧でするので、探し終わってからまとめて下の一覧へ足す
-// （探している最中に足すと、同じ人が2か所で増えていって読みにくい）。
+// 探している間は説明を引っ込めて、「いま何人まで確認したか」だけを出す。
+// 見つかった人は、探し終わってからまとめて下の一覧へ足す。
 crawlSearchButton.addEventListener("click", async () => {
   if (!extensionBridge.available || !isVersionAtLeast(extensionBridge.version, CRAWL_MIN_EXTENSION_VERSION)) {
     crawlLive.hidden = false;
@@ -1022,21 +1017,18 @@ crawlSearchButton.addEventListener("click", async () => {
   crawlProgress.hidden = false;
   crawlProgress.removeAttribute("value"); // 人数が分かるまでは「動いている」表示にする
   const found = { oneWay: new Map(), followBack: new Map() };
-  paintCrawlLists(found);
   showCrawlStatus("探しています…", false);
 
   let last = null;
-  let dirty = false;
   const countText = () =>
     `${last.confirmed.toLocaleString()}人 / ${last.followingCount.toLocaleString()}人`;
 
   const finish = (message, isError) => {
-    paintCrawlLists(found);
     const addedOneWay = unfollowPanel.append([...found.oneWay.values()]);
     const addedFollowBack = followPanel.append([...found.followBack.values()]);
     const added =
       addedOneWay + addedFollowBack > 0
-        ? "見つかった人は下の一覧にも足しました。フォロー解除は下の一覧からできます。"
+        ? `片思い${addedOneWay.toLocaleString()}人・フォロー返し忘れ${addedFollowBack.toLocaleString()}人を下の一覧に足しました。`
         : "";
     showCrawlStatus([message, added].filter(Boolean).join(" "), isError);
     crawlProgress.hidden = !last;
@@ -1052,7 +1044,6 @@ crawlSearchButton.addEventListener("click", async () => {
         found.oneWay.delete(result.urlname);
         found.followBack.delete(result.urlname);
         if (found[result.category]) found[result.category].set(result.urlname, toDeepAccount(result));
-        dirty = true;
         return;
       }
       if (result.kind === "wait") {
@@ -1064,10 +1055,6 @@ crawlSearchButton.addEventListener("click", async () => {
         last = result;
         crawlProgress.max = result.followingCount;
         crawlProgress.value = Math.min(result.confirmed, result.followingCount);
-        if (dirty) {
-          paintCrawlLists(found);
-          dirty = false;
-        }
         if (!result.final) showCrawlStatus(`探しています… ${countText()}`, false);
       }
     });
@@ -1084,25 +1071,6 @@ crawlSearchButton.addEventListener("click", async () => {
         : "たどれる一覧をすべて読みました。誰の一覧にも出てこない人は見つけられません。";
   finish(`${closing}${last ? `（${countText()}）` : ""}`, false);
 });
-
-function paintCrawlLists(found) {
-  [
-    [found.oneWay, crawlOneWayList, crawlOneWayCount],
-    [found.followBack, crawlFollowBackList, crawlFollowBackCount],
-  ].forEach(([people, listEl, countEl]) => {
-    countEl.textContent = `（${people.size.toLocaleString()}人）`;
-    listEl.innerHTML = [...people.values()]
-      .map(
-        (account) => `
-          <li>
-            <img src="${escapeHtml(account.profileImage || DEFAULT_AVATAR)}" alt="" loading="lazy">
-            <a href="${escapeHtml(account.noteUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(account.name)}</a>
-          </li>
-        `
-      )
-      .join("");
-  });
-}
 
 function isVersionAtLeast(version, minimum) {
   const a = String(version || "").split(".").map(Number);
