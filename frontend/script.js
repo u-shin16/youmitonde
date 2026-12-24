@@ -12,9 +12,9 @@ const cookieHelpToggle = document.getElementById("cookie-help-toggle");
 const cookieHelpBody = document.getElementById("cookie-help-body");
 const extensionsUrlCopy = document.getElementById("extensions-url-copy");
 const deepSearchPanel = document.getElementById("deep-search");
-const deepSearchButton = document.getElementById("deep-search-button");
+let deepSearchRunning = false;
+const DEEP_SEARCH_MAX_ROUNDS = 10; // 1回ぶん（約75分）で区切られるので、続きを自動で始める回数の上限
 const crawlSearchStatus = document.getElementById("crawl-search-status");
-const crawlLive = document.getElementById("crawl-live");
 const crawlProgress = document.getElementById("crawl-progress");
 const CRAWL_MIN_EXTENSION_VERSION = "1.3"; // 「たどって探す」が入った拡張機能の版
 let checkedUrlname = null; // いま結果を表示しているnote ID
@@ -902,31 +902,27 @@ function renderResult(data) {
 
   // 壁に当たっていないなら探す先が無い。探す通信は拡張機能からしか送れない
   // （サーバーの1つのIPからまとめて投げるとnote.comにブロックされる）。
-  deepSearchPanel.hidden = !(data.capped && extensionBridge.available);
-  deepSearchButton.disabled = false;
-  crawlLive.hidden = true;
-  deepSearchPanel.classList.remove("deep-search--running");
+  // チェックしたら、そのまま1,000人より奥も探す。押すボタンは増やさない。
+  // 前の分がまだ探している最中なら、進み具合を出したままにする。
+  deepSearchPanel.hidden = !deepSearchRunning;
+  if (deepSearchRunning) cappedWarning.hidden = true;
+  else if (data.capped && extensionBridge.available) runDeepSearch();
 }
 
-// 1,000人より奥を探す。ボタンは1つで、中では2通りの探し方を続けて使う。
+// 1,000人より奥を探す。チェックのあとに自動で始まり、中では2通りの探し方を続けて使う。
 //   1. フォロー中の人たちのフォロー一覧をたどる（拡張機能 1.3 以上）。
 //      ログイン中に他人の一覧を読むと、並んでいる1人ずつに自分との関係が付いてくる。
 //   2. スキの履歴から候補を集めて、1人ずつ関係を確かめる。
 //      1でたどれる一覧を読み切っても届かなかったとき、または拡張機能が古いときに使う。
 // 画面に出すのは「○人 / ○人」の途中経過だけ。見つかった人は、終わったときに
 // 下の一覧へまとめて足す。通信はすべて拡張機能（利用者自身のChrome）から送る。
-deepSearchButton.addEventListener("click", async () => {
-  if (!extensionBridge.available) {
-    crawlLive.hidden = false;
-    crawlProgress.hidden = true;
-    showCrawlStatus("拡張機能が必要です。ページを再読み込みしてもう一度お試しください", true);
-    return;
-  }
-  if (!checkedUrlname) return;
+async function runDeepSearch() {
+  if (deepSearchRunning || !checkedUrlname) return; // 前の分がまだ走っている
+  deepSearchRunning = true;
+  const urlname = checkedUrlname;
 
-  deepSearchButton.disabled = true;
-  deepSearchPanel.classList.add("deep-search--running");
-  crawlLive.hidden = false;
+  deepSearchPanel.hidden = false;
+  cappedWarning.hidden = true; // 「途中までしか確認できていません」は、これから探すので出さない
   crawlProgress.hidden = false;
   crawlProgress.removeAttribute("value"); // 人数が分かるまでは「動いている」表示にする
   showCrawlStatus("探しています…", false);
@@ -936,12 +932,12 @@ deepSearchButton.addEventListener("click", async () => {
   const withCount = (text) => (countText ? `${text} ${countText}` : text);
 
   const finish = (message, isError) => {
+    deepSearchRunning = false;
+    if (checkedUrlname !== urlname) return; // 探している間に別のアカウントを調べ始めた
     unfollowPanel.append([...found.oneWay.values()]);
     followPanel.append([...found.followBack.values()]);
     showCrawlStatus(message, isError);
     crawlProgress.hidden = true;
-    deepSearchPanel.classList.remove("deep-search--running");
-    deepSearchButton.disabled = false;
   };
 
   const canCrawl = isVersionAtLeast(extensionBridge.version, CRAWL_MIN_EXTENSION_VERSION);
@@ -949,40 +945,41 @@ deepSearchButton.addEventListener("click", async () => {
 
   if (canCrawl) {
     try {
-      await extensionBridge.run("crawl", [{ urlname: checkedUrlname }], (result) => {
-        if (result.kind === "person") {
-          // 同じ人があとから別の関係で届くことがある（例：フォローを返してくれた）。最新だけ残す。
-          found.oneWay.delete(result.urlname);
-          found.followBack.delete(result.urlname);
-          if (found[result.category]) found[result.category].set(result.urlname, toDeepAccount(result));
-          return;
-        }
-        if (result.kind === "wait") {
-          const minutes = Math.ceil(result.remainingMs / 60000);
-          showCrawlStatus(`note.comに止められたので待っています（あと約${minutes}分）`, false);
-          return;
-        }
-        if (result.kind === "stats") {
-          countText = `${result.confirmed.toLocaleString()}人 / ${result.followingCount.toLocaleString()}人`;
-          crawlProgress.max = result.followingCount;
-          crawlProgress.value = Math.min(result.confirmed, result.followingCount);
-          if (result.final) reason = result.reason;
-          else showCrawlStatus(withCount("探しています…"), false);
-        }
-      });
+      // 拡張機能は1回ぶんで区切って止まる（途中経過は保存済み）。届くまで続きを始める。
+      for (let round = 0; round < DEEP_SEARCH_MAX_ROUNDS; round += 1) {
+        reason = null;
+        await extensionBridge.run("crawl", [{ urlname }], (result) => {
+          if (result.kind === "person") {
+            // 同じ人があとから別の関係で届くことがある（例：フォローを返してくれた）。最新だけ残す。
+            found.oneWay.delete(result.urlname);
+            found.followBack.delete(result.urlname);
+            if (found[result.category]) found[result.category].set(result.urlname, toDeepAccount(result));
+            return;
+          }
+          if (result.kind === "wait") {
+            const minutes = Math.ceil(result.remainingMs / 60000);
+            showCrawlStatus(`note.comに止められたので待っています（あと約${minutes}分）`, false);
+            return;
+          }
+          if (result.kind === "stats") {
+            countText = `${result.confirmed.toLocaleString()}人 / ${result.followingCount.toLocaleString()}人`;
+            crawlProgress.max = result.followingCount;
+            crawlProgress.value = Math.min(result.confirmed, result.followingCount);
+            if (result.final) reason = result.reason;
+            else showCrawlStatus(withCount("探しています…"), false);
+          }
+        });
+        if (reason !== "budget") break;
+      }
     } catch (err) {
       finish(withCount(err.message || "途中で止まりました"), true);
-      return;
-    }
-    if (reason === "budget") {
-      finish(withCount("いったん止めました。もう一度押すと続きから探します。"), false);
       return;
     }
   }
 
   // たどって届いたなら、スキの履歴まで見る必要はない。
   if (canCrawl && reason !== "exhausted") {
-    finish(withCount("探し終わりました。"), false);
+    finish(withCount(reason === "budget" ? "いったん止めました。もう一度チェックすると続きから探します。" : "探し終わりました。"), false);
     return;
   }
 
@@ -1001,7 +998,7 @@ deepSearchButton.addEventListener("click", async () => {
     }
   }
   finish(withCount("探し終わりました。"), false);
-});
+}
 
 // スキの履歴から候補を集め、1人ずつ今の関係を確かめて found へ足す。
 // 候補集めはサーバー（公開情報のみ）、関係の確認は拡張機能から。

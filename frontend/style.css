@@ -293,45 +293,7 @@ body {
   margin-bottom: 14px;
 }
 
-/* 1,000人より奥を探す。見出しとボタン1つ、押したら下に「○人 / ○人」だけを出す */
-.deep-search__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.deep-search__button {
-  padding: 10px 22px;
-  border-radius: 10px;
-  border: 1px solid var(--green-dark);
-  background: var(--green-dark);
-  color: #fff;
-  font-size: 0.95rem;
-  font-weight: 700;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background 0.15s ease;
-}
-
-.deep-search__button:hover {
-  background: var(--green);
-}
-
-.deep-search__button:focus-visible {
-  outline: 3px solid var(--green);
-  outline-offset: 2px;
-}
-
-.deep-search__button:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.crawl-live {
-  margin-top: 12px;
-}
-
+/* 1,000人より奥を探している間の「○人 / ○人」 */
 .crawl-live__status {
   margin: 0 0 8px;
   font-size: 0.95rem;
