@@ -185,7 +185,9 @@
       </p>
     </section>
 
-    <div id="saved-panel" class="bulk-panel saved-panel">
+    <!-- 連携API用の欄。トークンを持つ人しか使えないので、いまは画面に出さない（2026-12-24）。
+         裏の仕組み（/api/kataomoi）と saved.js は残してある。出すときは hidden を外す。 -->
+    <div id="saved-panel" class="bulk-panel saved-panel" hidden>
       <button type="button" id="saved-toggle" class="disclosure-toggle">保存済みの片思いリスト（連携用）</button>
       <div id="saved-body" hidden>
         <p class="saved-note">連携APIから保存されたリストを、note IDごとに表示します。見るには連携用のトークンが必要です。</p>
