@@ -78,6 +78,19 @@
               <li>すでに古い版を入れている場合は、カードの更新ボタン（⟳）を押して読み込み直す</li>
               <li>読み込んだら、このページを再読み込みする</li>
             </ol>
+            <h4 class="cookie-method__sub">1,000人より奥を探すとき</h4>
+            <p>
+              note.comの一覧に出るのは新しい1,000人までです。拡張機能があれば、チェックのあとに出る「探す」ボタンで、
+              フォロー中の人たちのフォロー一覧やスキの履歴をたどって、その奥にいる人も探せます。
+              見つかった人は「フォローバックされていない人一覧」に足されます。
+            </p>
+            <ul class="cookie-steps">
+              <li>押す前に、別のタブでnote.comを開き、調べるアカウントでログインしておく</li>
+              <li>探している間は、このページとnote.comのタブを開いたままにする</li>
+              <li>時間がかかります（1,000人見つけるのに10〜20分ほど）</li>
+              <li>途中で止まっても、24時間以内ならもう一度押すと続きから始まる</li>
+              <li>誰の一覧にも出てこない人は見つけられないため、全員とは限りません</li>
+            </ul>
           </section>
           <section class="cookie-method">
             <div class="cookie-method__header">
@@ -112,37 +125,13 @@
       <p id="auth-warning" class="warning auth-warning" hidden></p>
 
       <div id="deep-search" class="bulk-panel deep-search" hidden>
-        <h2 class="section-title">1,000人の壁の先を探す</h2>
-        <p class="deep-search__lead">
-          note.comの一覧に出るのは新しい1,000人までです。その奥にいる人を、下の2つの方法で探せます。
-          見つかった人は、下の「フォローバックされていない人一覧」に足されます。
-        </p>
-
-        <div class="deep-method" id="crawl-method">
-          <div class="deep-method__text">
-            <h3 class="deep-method__name">フォロー一覧をたどって探す</h3>
-            <p>フォロー中の人たちのフォロー一覧を順に読んで探します。多く見つかりますが、時間がかかります（1,000人見つけるのに10〜20分ほど）。</p>
-            <ul class="deep-method__notes">
-              <li>押す前に、別のタブでnote.comを開き、このアカウントでログインしておく</li>
-              <li>探している間は、この画面とnote.comのタブを開いたままにする</li>
-              <li>途中で止まっても、24時間以内ならもう一度押すと続きから始まる</li>
-            </ul>
-          </div>
-          <button type="button" id="crawl-search-button" class="deep-method__button">たどって探す</button>
-          <div id="crawl-live" class="crawl-live" hidden>
-            <p id="crawl-search-status" class="crawl-live__status" role="status"></p>
-            <progress id="crawl-progress" class="crawl-live__bar" max="1" value="0" aria-label="確認できた人数"></progress>
-          </div>
-          </div>
+        <div class="deep-search__head">
+          <h2 class="section-title">1,000人より奥を探す</h2>
+          <button type="button" id="deep-search-button" class="deep-search__button">探す</button>
         </div>
-
-        <div class="deep-method">
-          <div class="deep-method__text">
-            <h3 class="deep-method__name">スキの履歴から探す</h3>
-            <p>スキのやりとりがあった人だけを探します。数分で終わりますが、見つかる人は少なめです。</p>
-          </div>
-          <button type="button" id="deep-search-button" class="deep-method__button deep-method__button--sub">スキから探す</button>
-          <p id="deep-search-status" class="deep-method__status" role="status" hidden></p>
+        <div id="crawl-live" class="crawl-live" hidden>
+          <p id="crawl-search-status" class="crawl-live__status" role="status"></p>
+          <progress id="crawl-progress" class="crawl-live__bar" max="1" value="0" aria-label="確認できた人数"></progress>
         </div>
       </div>
 

@@ -13,8 +13,6 @@ const cookieHelpBody = document.getElementById("cookie-help-body");
 const extensionsUrlCopy = document.getElementById("extensions-url-copy");
 const deepSearchPanel = document.getElementById("deep-search");
 const deepSearchButton = document.getElementById("deep-search-button");
-const deepSearchStatus = document.getElementById("deep-search-status");
-const crawlSearchButton = document.getElementById("crawl-search-button");
 const crawlSearchStatus = document.getElementById("crawl-search-status");
 const crawlLive = document.getElementById("crawl-live");
 const crawlProgress = document.getElementById("crawl-progress");
@@ -806,7 +804,6 @@ function hideAll() {
   cappedWarning.hidden = true;
   authWarningEl.hidden = true;
   deepSearchPanel.hidden = true;
-  deepSearchStatus.hidden = true;
   unfollowPanel.render([]);
   followPanel.render([]);
   profileCard.innerHTML = "";
@@ -903,174 +900,134 @@ function renderResult(data) {
     );
   }
 
-  // 壁に当たっていないなら探す先が無い。候補の照合は拡張機能からしか送れない
+  // 壁に当たっていないなら探す先が無い。探す通信は拡張機能からしか送れない
   // （サーバーの1つのIPからまとめて投げるとnote.comにブロックされる）。
   deepSearchPanel.hidden = !(data.capped && extensionBridge.available);
   deepSearchButton.disabled = false;
-  deepSearchStatus.hidden = true;
-  crawlSearchButton.disabled = false;
   crawlLive.hidden = true;
   deepSearchPanel.classList.remove("deep-search--running");
 }
 
-// 1,000人の壁の先を探す。
-// 候補集めはサーバー（公開情報のみ・Cookie不要）、関係の判定は拡張機能から。
-// 判定は候補の人数ぶんnote.comへ問い合わせるので、サーバーからまとめて送ると
-// note.com前段のCloudFrontにIPごとブロックされる。
+// 1,000人より奥を探す。ボタンは1つで、中では2通りの探し方を続けて使う。
+//   1. フォロー中の人たちのフォロー一覧をたどる（拡張機能 1.3 以上）。
+//      ログイン中に他人の一覧を読むと、並んでいる1人ずつに自分との関係が付いてくる。
+//   2. スキの履歴から候補を集めて、1人ずつ関係を確かめる。
+//      1でたどれる一覧を読み切っても届かなかったとき、または拡張機能が古いときに使う。
+// 画面に出すのは「○人 / ○人」の途中経過だけ。見つかった人は、終わったときに
+// 下の一覧へまとめて足す。通信はすべて拡張機能（利用者自身のChrome）から送る。
 deepSearchButton.addEventListener("click", async () => {
   if (!extensionBridge.available) {
-    showDeepStatus("拡張機能が必要です。ページを再読み込みしてもう一度お試しください", true);
-    return;
-  }
-
-  deepSearchButton.disabled = true;
-  showDeepStatus("スキの履歴から候補を集めています…（1分ほどかかります）", false);
-
-  let candidates;
-  try {
-    const res = await fetch("/api/deep-candidates", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: input.value.trim(), cookieHeader: cookieInput.value.trim() }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      showDeepStatus(data.error || "候補を集められませんでした", true);
-      deepSearchButton.disabled = false;
-      return;
-    }
-    candidates = data.candidates || [];
-  } catch (err) {
-    showDeepStatus("通信に失敗しました。時間をおいてもう一度お試しください", true);
-    deepSearchButton.disabled = false;
-    return;
-  }
-
-  if (candidates.length === 0) {
-    showDeepStatus("スキのやりとりから見つかる人は、すべて一覧に出ている人でした", false);
-    deepSearchButton.disabled = false;
-    return;
-  }
-
-  const estimatedMinutes = Math.max(1, Math.round((candidates.length * 0.4) / 60));
-  showDeepStatus(
-    `${candidates.length.toLocaleString()}人の候補が見つかりました。1人ずつ関係を確認します（約${estimatedMinutes}分。この画面は開いたままにしてください）`,
-    false
-  );
-
-  const oneWay = [];
-  const followBack = [];
-  let checked = 0;
-
-  try {
-    await extensionBridge.run("relations", candidates, (result) => {
-      checked += 1;
-      if (result.isFollowing && !result.isFollowed) oneWay.push(toDeepAccount(result));
-      else if (result.isFollowed && !result.isFollowing) followBack.push(toDeepAccount(result));
-      if (checked % 10 === 0 || checked === candidates.length) {
-        showDeepStatus(
-          `確認中…（${checked.toLocaleString()}/${candidates.length.toLocaleString()}人）` +
-            ` 片思い${oneWay.length}人・フォロー返し忘れ${followBack.length}人`,
-          false
-        );
-      }
-    });
-  } catch (err) {
-    showDeepStatus(err.message || "確認の途中で止まりました", true);
-    deepSearchButton.disabled = false;
-    return;
-  }
-
-  const addedOneWay = unfollowPanel.append(oneWay);
-  const addedFollowBack = followPanel.append(followBack);
-
-  showDeepStatus(
-    `${candidates.length.toLocaleString()}人を確認しました。` +
-      `隠れていた片思い${addedOneWay}人、フォロー返し忘れ${addedFollowBack}人を一覧に追加しました。` +
-      "スキのやりとりが無い人は見つけられないため、これで全員ではありません。",
-    false
-  );
-  deepSearchButton.disabled = false;
-});
-
-// 1,000人の壁の先を、フォロー中の人たちのフォロー一覧をたどって探す。
-// ログイン中に他人の一覧を読むと、並んでいる1人ずつに自分との関係が付いてくる。
-// 通信はすべて拡張機能（利用者自身のChrome）から、読み取りだけで送る。
-//
-// 探している間は説明を引っ込めて、「いま何人まで確認したか」だけを出す。
-// 見つかった人は、探し終わってからまとめて下の一覧へ足す。
-crawlSearchButton.addEventListener("click", async () => {
-  if (!extensionBridge.available || !isVersionAtLeast(extensionBridge.version, CRAWL_MIN_EXTENSION_VERSION)) {
     crawlLive.hidden = false;
-    showCrawlStatus(
-      "拡張機能が古いため使えません。拡張機能を新しいものに入れ替えて、ページを再読み込みしてください",
-      true
-    );
+    crawlProgress.hidden = true;
+    showCrawlStatus("拡張機能が必要です。ページを再読み込みしてもう一度お試しください", true);
     return;
   }
   if (!checkedUrlname) return;
 
-  crawlSearchButton.disabled = true;
   deepSearchButton.disabled = true;
   deepSearchPanel.classList.add("deep-search--running");
   crawlLive.hidden = false;
   crawlProgress.hidden = false;
   crawlProgress.removeAttribute("value"); // 人数が分かるまでは「動いている」表示にする
-  const found = { oneWay: new Map(), followBack: new Map() };
   showCrawlStatus("探しています…", false);
 
-  let last = null;
-  const countText = () =>
-    `${last.confirmed.toLocaleString()}人 / ${last.followingCount.toLocaleString()}人`;
+  const found = { oneWay: new Map(), followBack: new Map() };
+  let countText = "";
+  const withCount = (text) => (countText ? `${text} ${countText}` : text);
 
   const finish = (message, isError) => {
-    const addedOneWay = unfollowPanel.append([...found.oneWay.values()]);
-    const addedFollowBack = followPanel.append([...found.followBack.values()]);
-    const added =
-      addedOneWay + addedFollowBack > 0
-        ? `片思い${addedOneWay.toLocaleString()}人・フォロー返し忘れ${addedFollowBack.toLocaleString()}人を下の一覧に足しました。`
-        : "";
-    showCrawlStatus([message, added].filter(Boolean).join(" "), isError);
-    crawlProgress.hidden = !last;
+    unfollowPanel.append([...found.oneWay.values()]);
+    followPanel.append([...found.followBack.values()]);
+    showCrawlStatus(message, isError);
+    crawlProgress.hidden = true;
     deepSearchPanel.classList.remove("deep-search--running");
-    crawlSearchButton.disabled = false;
     deepSearchButton.disabled = false;
   };
 
-  try {
-    await extensionBridge.run("crawl", [{ urlname: checkedUrlname }], (result) => {
-      if (result.kind === "person") {
-        // 同じ人があとから別の関係で届くことがある（例：フォローを返してくれた）。最新だけ残す。
-        found.oneWay.delete(result.urlname);
-        found.followBack.delete(result.urlname);
-        if (found[result.category]) found[result.category].set(result.urlname, toDeepAccount(result));
-        return;
-      }
-      if (result.kind === "wait") {
-        const minutes = Math.ceil(result.remainingMs / 60000);
-        showCrawlStatus(`note.comに止められたので待っています（あと約${minutes}分）`, false);
-        return;
-      }
-      if (result.kind === "stats") {
-        last = result;
-        crawlProgress.max = result.followingCount;
-        crawlProgress.value = Math.min(result.confirmed, result.followingCount);
-        if (!result.final) showCrawlStatus(`探しています… ${countText()}`, false);
-      }
-    });
-  } catch (err) {
-    finish(`${err.message || "途中で止まりました"}${last ? `（${countText()}）` : ""}`, true);
+  const canCrawl = isVersionAtLeast(extensionBridge.version, CRAWL_MIN_EXTENSION_VERSION);
+  let reason = null;
+
+  if (canCrawl) {
+    try {
+      await extensionBridge.run("crawl", [{ urlname: checkedUrlname }], (result) => {
+        if (result.kind === "person") {
+          // 同じ人があとから別の関係で届くことがある（例：フォローを返してくれた）。最新だけ残す。
+          found.oneWay.delete(result.urlname);
+          found.followBack.delete(result.urlname);
+          if (found[result.category]) found[result.category].set(result.urlname, toDeepAccount(result));
+          return;
+        }
+        if (result.kind === "wait") {
+          const minutes = Math.ceil(result.remainingMs / 60000);
+          showCrawlStatus(`note.comに止められたので待っています（あと約${minutes}分）`, false);
+          return;
+        }
+        if (result.kind === "stats") {
+          countText = `${result.confirmed.toLocaleString()}人 / ${result.followingCount.toLocaleString()}人`;
+          crawlProgress.max = result.followingCount;
+          crawlProgress.value = Math.min(result.confirmed, result.followingCount);
+          if (result.final) reason = result.reason;
+          else showCrawlStatus(withCount("探しています…"), false);
+        }
+      });
+    } catch (err) {
+      finish(withCount(err.message || "途中で止まりました"), true);
+      return;
+    }
+    if (reason === "budget") {
+      finish(withCount("いったん止めました。もう一度押すと続きから探します。"), false);
+      return;
+    }
+  }
+
+  // たどって届いたなら、スキの履歴まで見る必要はない。
+  if (canCrawl && reason !== "exhausted") {
+    finish(withCount("探し終わりました。"), false);
     return;
   }
 
-  const closing =
-    !last || last.reason === "reached"
-      ? "探し終わりました。"
-      : last.reason === "budget"
-        ? "いったん止めました。もう一度押すと続きから探します。"
-        : "たどれる一覧をすべて読みました。誰の一覧にも出てこない人は見つけられません。";
-  finish(`${closing}${last ? `（${countText()}）` : ""}`, false);
+  try {
+    await searchFromLikes(found, canCrawl ? null : (checked, total) => {
+      countText = `${checked.toLocaleString()}人 / ${total.toLocaleString()}人`;
+      crawlProgress.max = total;
+      crawlProgress.value = checked;
+      showCrawlStatus(withCount("探しています…"), false);
+    });
+  } catch (err) {
+    // たどって見つけた分はすでにあるので、そちらは結果として出す。
+    if (!canCrawl) {
+      finish(err.message || "途中で止まりました", true);
+      return;
+    }
+  }
+  finish(withCount("探し終わりました。"), false);
 });
+
+// スキの履歴から候補を集め、1人ずつ今の関係を確かめて found へ足す。
+// 候補集めはサーバー（公開情報のみ）、関係の確認は拡張機能から。
+async function searchFromLikes(found, onProgress) {
+  if (!onProgress) crawlProgress.removeAttribute("value");
+  const res = await fetch("/api/deep-candidates", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: input.value.trim(), cookieHeader: cookieInput.value.trim() }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "候補を集められませんでした");
+
+  const candidates = (data.candidates || []).filter(
+    (c) => c && c.urlname && !found.oneWay.has(c.urlname) && !found.followBack.has(c.urlname)
+  );
+  if (candidates.length === 0) return;
+
+  let checked = 0;
+  await extensionBridge.run("relations", candidates, (result) => {
+    checked += 1;
+    if (result.isFollowing && !result.isFollowed) found.oneWay.set(result.urlname, toDeepAccount(result));
+    else if (result.isFollowed && !result.isFollowing) found.followBack.set(result.urlname, toDeepAccount(result));
+    if (onProgress && (checked % 10 === 0 || checked === candidates.length)) onProgress(checked, candidates.length);
+  });
+}
 
 function isVersionAtLeast(version, minimum) {
   const a = String(version || "").split(".").map(Number);
@@ -1095,12 +1052,6 @@ function toDeepAccount(result) {
     profileImage: result.profileImage,
     noteUrl: `https://note.com/${result.urlname}`,
   };
-}
-
-function showDeepStatus(message, isError) {
-  deepSearchStatus.hidden = false;
-  deepSearchStatus.className = isError ? "deep-method__status error" : "deep-method__status";
-  deepSearchStatus.textContent = message;
 }
 
 function escapeHtml(str) {
