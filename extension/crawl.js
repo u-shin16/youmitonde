@@ -17,6 +17,10 @@ const CRAWL_DEFAULTS = {
   retryDelayMs: 5000, // 5xxや通信失敗は1回だけ待って投げ直す
   maxRequests: 3000, // 1回の実行で送る通信の上限（約75分）
   staleLimit: 3, // 新しい「フォロー中」が3ページ続けて出なければ、その一覧は打ち切る
+  // 直近3ページの成績が全体の平均のこの割合を下回った一覧を切り上げる仕組み。0で使わない。
+  // 2万人規模の作り物で試すと、切り上げたほうが9割に届くまでの通信が増えた（逆効果）ので切ってある。
+  lowYieldRatio: 0,
+  lowYieldWarmup: 30,
   maxPage: 50, // 51ページ目は空で返る
   perPage: 20, // これより大きくしても20件しか返らない
   saveEvery: 40, // 一覧を40本読むごとに途中経過を保存する
@@ -170,12 +174,31 @@ async function crawlFollowGraph({ username, fetchJson, sleep, emit, load, save, 
     return isFollowing && !wasFollowing;
   }
 
+  // 速くする工夫。通信の間隔は詰められない（詰めるとnote.comに止められる）ので、
+  // 1回の通信で見つかる人数を増やす。どんな一覧がよく当たるかを、読みながら覚える。
+  // 2万人規模の作り物では、ほぼ全員に届くまでの通信が6,000回超から約1,700回に減った。
+  // 種類（followers / followings）と、持ち主が自分をフォローしているかどうかで4つに分け、
+  // それぞれ「通信1回あたり何人見つかったか」を数える。次に読む一覧選びに使う。
+  const arms = new Map();
+  let crawlPages = 0;
+  let crawlFresh = 0;
+  const armKey = (kind, owner) => `${kind}:${owner && owner.isFollowed ? "mutual" : "oneway"}`;
+  const armYield = (key) => {
+    const arm = arms.get(key);
+    const overall = crawlPages > 0 ? crawlFresh / crawlPages : 1;
+    // まだほとんど読んでいない分け方は、全体の平均と同じと見なして一度は試す。
+    if (!arm || arm.pages < 5) return Math.max(overall, 0.01);
+    return Math.max(arm.fresh / arm.pages, 0.01);
+  };
+
   const budgetLeft = () => requests < opt.maxRequests;
   const reached = () => confirmed >= followingCount * opt.doneRatio;
 
   // 一覧を1本読む。own: 自分自身の一覧（打ち切らずに最後まで読む）。
   async function readList(owner, kind, own) {
     const id = `${owner}:${kind}`;
+    const key = own ? null : armKey(kind, people.get(owner));
+    const recent = []; // 直近3ページで新しく見つかった人数
     let stale = 0;
     for (let page = 1; page <= opt.maxPage; page += 1) {
       if (cancelled() || !budgetLeft()) return; // 読みかけ。次回また読む
@@ -195,19 +218,37 @@ async function crawlFollowGraph({ username, fetchJson, sleep, emit, load, save, 
       stale = fresh > 0 ? 0 : stale + 1;
       if (page % 5 === 0) stats();
       if (data.isLastPage) break;
-      if (!own && (stale >= opt.staleLimit || reached())) break;
+      if (own) continue;
+
+      crawlPages += 1;
+      crawlFresh += fresh;
+      const arm = arms.get(key) || { pages: 0, fresh: 0 };
+      arm.pages += 1;
+      arm.fresh += fresh;
+      arms.set(key, arm);
+      recent.push(fresh);
+      if (recent.length > 3) recent.shift();
+
+      if (stale >= opt.staleLimit || reached()) break;
+      if (opt.lowYieldRatio > 0 && recent.length === 3 && crawlPages >= opt.lowYieldWarmup) {
+        const recentAvg = (recent[0] + recent[1] + recent[2]) / 3;
+        if (recentAvg < (crawlFresh / crawlPages) * opt.lowYieldRatio) break;
+      }
     }
     doneLists.add(id);
   }
 
-  // 次に読む一覧。人数の多いものほど、まだ見つけていない人が並んでいる見込みが高い。
+  // 次に読む一覧。読める人数（一覧は1,000人までしか返らない）と、
+  // その分け方のこれまでの当たりやすさを掛けて、いちばん見込みの高いものを選ぶ。
   function pickNext() {
+    const listCap = opt.maxPage * opt.perPage;
     let best = null;
     people.forEach((p) => {
       if (!p.isFollowing || p.withdrawal) return;
       [["followers", p.followerCount], ["followings", p.followingCount]].forEach(([kind, count]) => {
         if (count <= 0 || doneLists.has(`${p.urlname}:${kind}`)) return;
-        if (!best || count > best.count) best = { owner: p.urlname, kind, count };
+        const score = Math.min(count, listCap) * armYield(armKey(kind, p));
+        if (!best || score > best.score) best = { owner: p.urlname, kind, score };
       });
     });
     return best;
