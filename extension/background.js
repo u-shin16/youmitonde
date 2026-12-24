@@ -12,6 +12,8 @@
 // note.comのタブの中で実行すれば同一オリジンになり、Cookie・Origin・Refererが
 // すべて本物と同じになる。
 
+importScripts("crawl.js");
+
 const PORT_NAME = "youmitonde-action";
 const FOLLOW_API_BASE = "https://note.com/api/v3/users";
 const CREATOR_API_BASE = "https://note.com/api/v2/creators";
@@ -22,6 +24,8 @@ const RETRY_DELAY_MS = 5000; // 429/5xxを1回だけ待って投げ直す
 const MAX_TARGETS = 500;
 const TAB_READY_TIMEOUT_MS = 20000;
 const TAB_POLL_INTERVAL_MS = 300;
+const PRECHECK_DELAY_MS = 600; // 解除の直前に関係を見直してから、解除を送るまでの間隔
+const CRAWL_STORAGE_PREFIX = "crawl:";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -35,7 +39,8 @@ chrome.runtime.onConnect.addListener((port) => {
 
   port.onMessage.addListener((message) => {
     if (!message || message.type !== "action") return;
-    const job = message.action === "relations" ? runRelations : runAction;
+    const jobs = { relations: runRelations, crawl: runCrawl };
+    const job = jobs[message.action] || runAction;
     job(message, port, state).catch((err) => {
       post(port, state, { type: "error", requestId: message.requestId, error: err.message });
     });
@@ -63,7 +68,10 @@ async function runAction({ requestId, action, targets }, port, state) {
     for (let index = 0; index < targets.length; index += 1) {
       if (state.disconnected) return; // 画面が閉じられた。これ以上note.comを叩かない
       if (index > 0) await sleep(ACTION_DELAY_MS);
-      const result = await sendFollowRequest(tab.id, targets[index], method);
+      const result =
+        action === "unfollow"
+          ? await unfollowIfStillOneWay(tab.id, targets[index])
+          : await sendFollowRequest(tab.id, targets[index], method);
       post(port, state, { type: "progress", requestId, result });
     }
   } finally {
@@ -72,6 +80,57 @@ async function runAction({ requestId, action, targets }, port, state) {
         await chrome.tabs.remove(tab.id);
       } catch (err) {
         // 利用者が先に閉じた場合。何もしない
+      }
+    }
+  }
+
+  post(port, state, { type: "done", requestId });
+}
+
+// 解除を送る直前に、今の関係を1人ずつ見直す。
+// 一覧の印は読んだ時点のもので、そのあとフォローを返してくれた人が混ざりうる。
+// 返してくれていた人を解除してしまうと取り返しがつかないので、ここで止める。
+async function unfollowIfStillOneWay(tabId, target) {
+  const urlname = (target && target.urlname) || null;
+  if (urlname) {
+    const relation = await fetchRelation(tabId, target);
+    if (relation.gone) return { urlname, success: false, error: "アカウントが見つかりませんでした" };
+    if (relation.error) return { urlname, success: false, error: relation.error };
+    if (relation.isFollowed) {
+      return { urlname, success: false, skipped: true, error: "フォローを返してくれていたので解除しませんでした" };
+    }
+    if (!relation.isFollowing) return { urlname, success: true, error: null }; // すでに解除済み
+    await sleep(PRECHECK_DELAY_MS);
+  }
+  return sendFollowRequest(tabId, target, "DELETE");
+}
+
+// 1,000人の壁の先を、他人のフォロー一覧をたどって探す（中身は crawl.js）。
+// 読み取りだけ。途中経過は拡張機能の中に保存し、止まっても次回は続きから始める。
+// 保存するのは一覧に出てきた公開情報と関係の印だけで、Cookieは保存しない。
+async function runCrawl({ requestId, targets }, port, state) {
+  const username = targets && targets[0] && targets[0].urlname;
+  if (!username) throw new Error("note IDが分かりませんでした");
+
+  const storageKey = CRAWL_STORAGE_PREFIX + String(username).toLowerCase();
+  const tab = await acquireNoteTab();
+  try {
+    await crawlFollowGraph({
+      username,
+      fetchJson: (url) => callInNoteTab(tab.id, url, "GET"),
+      sleep,
+      emit: (result) => post(port, state, { type: "progress", requestId, result }),
+      load: async () => (await chrome.storage.local.get(storageKey))[storageKey] || null,
+      save: (snapshot) => chrome.storage.local.set({ [storageKey]: snapshot }),
+      clear: () => chrome.storage.local.remove(storageKey),
+      cancelled: () => state.disconnected,
+    });
+  } finally {
+    if (tab.created) {
+      try {
+        await chrome.tabs.remove(tab.id);
+      } catch (err) {
+        // 利用者が先に閉じた場合
       }
     }
   }

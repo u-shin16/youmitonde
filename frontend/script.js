@@ -14,6 +14,10 @@ const extensionsUrlCopy = document.getElementById("extensions-url-copy");
 const deepSearchPanel = document.getElementById("deep-search");
 const deepSearchButton = document.getElementById("deep-search-button");
 const deepSearchStatus = document.getElementById("deep-search-status");
+const crawlSearchButton = document.getElementById("crawl-search-button");
+const crawlSearchStatus = document.getElementById("crawl-search-status");
+const CRAWL_MIN_EXTENSION_VERSION = "1.3"; // 「たどって探す」が入った拡張機能の版
+let checkedUrlname = null; // いま結果を表示しているnote ID
 const toastEl = document.getElementById("toast");
 const REQUIRED_COOKIE_MESSAGE = "アカウントチェックにはnote.comのCookie文字列が必要です";
 const CHECK_COOLDOWN_AFTER_ACTION_SECONDS = 90;
@@ -62,6 +66,9 @@ const extensionBridge = (() => {
   return {
     get available() {
       return version !== null;
+    },
+    get version() {
+      return version;
     },
     run(action, targets, onProgress) {
       return new Promise((resolve, reject) => {
@@ -827,6 +834,7 @@ function renderResult(data) {
   resultEl.hidden = false;
 
   const creator = data.creator;
+  checkedUrlname = creator.urlname;
   profileCard.innerHTML = `
     <img src="${creator.profileImage || DEFAULT_AVATAR}" alt="${escapeHtml(creator.name || "")}">
     <div>
@@ -898,6 +906,8 @@ function renderResult(data) {
   deepSearchPanel.hidden = !(data.capped && extensionBridge.available);
   deepSearchButton.disabled = false;
   deepSearchStatus.hidden = true;
+  crawlSearchButton.disabled = false;
+  crawlSearchStatus.hidden = true;
 }
 
 // 1,000人の壁の先を探す。
@@ -979,6 +989,98 @@ deepSearchButton.addEventListener("click", async () => {
   );
   deepSearchButton.disabled = false;
 });
+
+// 1,000人の壁の先を、フォロー中の人たちのフォロー一覧をたどって探す。
+// ログイン中に他人の一覧を読むと、並んでいる1人ずつに自分との関係が付いてくる。
+// 通信はすべて拡張機能（利用者自身のChrome）から、読み取りだけで送る。
+crawlSearchButton.addEventListener("click", async () => {
+  if (!extensionBridge.available || !isVersionAtLeast(extensionBridge.version, CRAWL_MIN_EXTENSION_VERSION)) {
+    showCrawlStatus(
+      "拡張機能が古いため使えません。拡張機能を新しいものに入れ替えて、ページを再読み込みしてください",
+      true
+    );
+    return;
+  }
+  if (!checkedUrlname) return;
+
+  crawlSearchButton.disabled = true;
+  deepSearchButton.disabled = true;
+  showCrawlStatus("ログイン中のアカウントを確かめています…", false);
+
+  let pendingOneWay = [];
+  let pendingFollowBack = [];
+  let addedOneWay = 0;
+  let addedFollowBack = 0;
+  let last = null;
+  const flush = () => {
+    addedOneWay += unfollowPanel.append(pendingOneWay);
+    addedFollowBack += followPanel.append(pendingFollowBack);
+    pendingOneWay = [];
+    pendingFollowBack = [];
+  };
+  const progressText = () =>
+    `フォロー中 ${last.followingCount.toLocaleString()}人のうち ${last.confirmed.toLocaleString()}人まで確認` +
+    `（通信 ${last.requests.toLocaleString()}回）。` +
+    `隠れていた片思い${addedOneWay}人・フォロー返し忘れ${addedFollowBack}人を一覧に追加`;
+
+  try {
+    await extensionBridge.run("crawl", [{ urlname: checkedUrlname }], (result) => {
+      if (result.kind === "person") {
+        if (result.category === "oneWay") pendingOneWay.push(toDeepAccount(result));
+        else if (result.category === "followBack") pendingFollowBack.push(toDeepAccount(result));
+        return;
+      }
+      if (result.kind === "wait") {
+        const minutes = Math.ceil(result.remainingMs / 60000);
+        showCrawlStatus(`note.comにアクセスを止められたため、待っています（あと約${minutes}分）。画面は開いたままにしてください`, false);
+        return;
+      }
+      if (result.kind === "stats") {
+        last = result;
+        flush();
+        if (!result.final) showCrawlStatus(`確認中… ${progressText()}`, false);
+      }
+    });
+  } catch (err) {
+    flush();
+    showCrawlStatus(
+      (err.message || "途中で止まりました") + (last ? `（ここまで：${progressText()}）` : ""),
+      true
+    );
+    crawlSearchButton.disabled = false;
+    deepSearchButton.disabled = false;
+    return;
+  }
+
+  flush();
+  if (last) {
+    const closing =
+      last.reason === "budget"
+        ? "一度に読める回数に達したので、いったん止めました。もう一度押すと続きから探します。"
+        : last.reason === "reached"
+          ? "ほぼ全員を確認できました。"
+          : "たどれる一覧をすべて読みました。誰の一覧にも出てこない人は見つけられないため、これで全員ではありません。";
+    showCrawlStatus(`${progressText()}。${closing}`, false);
+  }
+  crawlSearchButton.disabled = false;
+  deepSearchButton.disabled = false;
+});
+
+function isVersionAtLeast(version, minimum) {
+  const a = String(version || "").split(".").map(Number);
+  const b = minimum.split(".").map(Number);
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const diff = (a[i] || 0) - (b[i] || 0);
+    if (diff !== 0) return diff > 0;
+  }
+  return true;
+}
+
+function showCrawlStatus(message, isError) {
+  crawlSearchStatus.hidden = false;
+  crawlSearchStatus.className = isError ? "status error" : "status";
+  crawlSearchStatus.textContent = message;
+}
 
 function toDeepAccount(result) {
   return {
