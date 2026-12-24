@@ -16,6 +16,12 @@ const deepSearchButton = document.getElementById("deep-search-button");
 const deepSearchStatus = document.getElementById("deep-search-status");
 const crawlSearchButton = document.getElementById("crawl-search-button");
 const crawlSearchStatus = document.getElementById("crawl-search-status");
+const crawlLive = document.getElementById("crawl-live");
+const crawlProgress = document.getElementById("crawl-progress");
+const crawlOneWayList = document.getElementById("crawl-oneway-list");
+const crawlOneWayCount = document.getElementById("crawl-oneway-count");
+const crawlFollowBackList = document.getElementById("crawl-followback-list");
+const crawlFollowBackCount = document.getElementById("crawl-followback-count");
 const CRAWL_MIN_EXTENSION_VERSION = "1.3"; // 「たどって探す」が入った拡張機能の版
 let checkedUrlname = null; // いま結果を表示しているnote ID
 const toastEl = document.getElementById("toast");
@@ -907,7 +913,8 @@ function renderResult(data) {
   deepSearchButton.disabled = false;
   deepSearchStatus.hidden = true;
   crawlSearchButton.disabled = false;
-  crawlSearchStatus.hidden = true;
+  crawlLive.hidden = true;
+  deepSearchPanel.classList.remove("deep-search--running");
 }
 
 // 1,000人の壁の先を探す。
@@ -993,8 +1000,13 @@ deepSearchButton.addEventListener("click", async () => {
 // 1,000人の壁の先を、フォロー中の人たちのフォロー一覧をたどって探す。
 // ログイン中に他人の一覧を読むと、並んでいる1人ずつに自分との関係が付いてくる。
 // 通信はすべて拡張機能（利用者自身のChrome）から、読み取りだけで送る。
+//
+// 探している間は説明を引っ込めて、「いま何人まで確認したか」と「見つかった人」だけを出す。
+// 解除などの操作は下の一覧でするので、探し終わってからまとめて下の一覧へ足す
+// （探している最中に足すと、同じ人が2か所で増えていって読みにくい）。
 crawlSearchButton.addEventListener("click", async () => {
   if (!extensionBridge.available || !isVersionAtLeast(extensionBridge.version, CRAWL_MIN_EXTENSION_VERSION)) {
+    crawlLive.hidden = false;
     showCrawlStatus(
       "拡張機能が古いため使えません。拡張機能を新しいものに入れ替えて、ページを再読み込みしてください",
       true
@@ -1005,66 +1017,92 @@ crawlSearchButton.addEventListener("click", async () => {
 
   crawlSearchButton.disabled = true;
   deepSearchButton.disabled = true;
-  showCrawlStatus("ログイン中のアカウントを確かめています…", false);
+  deepSearchPanel.classList.add("deep-search--running");
+  crawlLive.hidden = false;
+  crawlProgress.hidden = false;
+  crawlProgress.removeAttribute("value"); // 人数が分かるまでは「動いている」表示にする
+  const found = { oneWay: new Map(), followBack: new Map() };
+  paintCrawlLists(found);
+  showCrawlStatus("探しています…", false);
 
-  let pendingOneWay = [];
-  let pendingFollowBack = [];
-  let addedOneWay = 0;
-  let addedFollowBack = 0;
   let last = null;
-  const flush = () => {
-    addedOneWay += unfollowPanel.append(pendingOneWay);
-    addedFollowBack += followPanel.append(pendingFollowBack);
-    pendingOneWay = [];
-    pendingFollowBack = [];
+  let dirty = false;
+  const countText = () =>
+    `${last.confirmed.toLocaleString()}人 / ${last.followingCount.toLocaleString()}人`;
+
+  const finish = (message, isError) => {
+    paintCrawlLists(found);
+    const addedOneWay = unfollowPanel.append([...found.oneWay.values()]);
+    const addedFollowBack = followPanel.append([...found.followBack.values()]);
+    const added =
+      addedOneWay + addedFollowBack > 0
+        ? "見つかった人は下の一覧にも足しました。フォロー解除は下の一覧からできます。"
+        : "";
+    showCrawlStatus([message, added].filter(Boolean).join(" "), isError);
+    crawlProgress.hidden = !last;
+    deepSearchPanel.classList.remove("deep-search--running");
+    crawlSearchButton.disabled = false;
+    deepSearchButton.disabled = false;
   };
-  const progressText = () =>
-    `フォロー中 ${last.followingCount.toLocaleString()}人のうち ${last.confirmed.toLocaleString()}人まで確認` +
-    `（通信 ${last.requests.toLocaleString()}回）。` +
-    `隠れていた片思い${addedOneWay}人・フォロー返し忘れ${addedFollowBack}人を一覧に追加`;
 
   try {
     await extensionBridge.run("crawl", [{ urlname: checkedUrlname }], (result) => {
       if (result.kind === "person") {
-        if (result.category === "oneWay") pendingOneWay.push(toDeepAccount(result));
-        else if (result.category === "followBack") pendingFollowBack.push(toDeepAccount(result));
+        // 同じ人があとから別の関係で届くことがある（例：フォローを返してくれた）。最新だけ残す。
+        found.oneWay.delete(result.urlname);
+        found.followBack.delete(result.urlname);
+        if (found[result.category]) found[result.category].set(result.urlname, toDeepAccount(result));
+        dirty = true;
         return;
       }
       if (result.kind === "wait") {
         const minutes = Math.ceil(result.remainingMs / 60000);
-        showCrawlStatus(`note.comにアクセスを止められたため、待っています（あと約${minutes}分）。画面は開いたままにしてください`, false);
+        showCrawlStatus(`note.comに止められたので待っています（あと約${minutes}分）`, false);
         return;
       }
       if (result.kind === "stats") {
         last = result;
-        flush();
-        if (!result.final) showCrawlStatus(`確認中… ${progressText()}`, false);
+        crawlProgress.max = result.followingCount;
+        crawlProgress.value = Math.min(result.confirmed, result.followingCount);
+        if (dirty) {
+          paintCrawlLists(found);
+          dirty = false;
+        }
+        if (!result.final) showCrawlStatus(`探しています… ${countText()}`, false);
       }
     });
   } catch (err) {
-    flush();
-    showCrawlStatus(
-      (err.message || "途中で止まりました") + (last ? `（ここまで：${progressText()}）` : ""),
-      true
-    );
-    crawlSearchButton.disabled = false;
-    deepSearchButton.disabled = false;
+    finish(`${err.message || "途中で止まりました"}${last ? `（${countText()}）` : ""}`, true);
     return;
   }
 
-  flush();
-  if (last) {
-    const closing =
-      last.reason === "budget"
-        ? "一度に読める回数に達したので、いったん止めました。もう一度押すと続きから探します。"
-        : last.reason === "reached"
-          ? "ほぼ全員を確認できました。"
-          : "たどれる一覧をすべて読みました。誰の一覧にも出てこない人は見つけられないため、これで全員ではありません。";
-    showCrawlStatus(`${progressText()}。${closing}`, false);
-  }
-  crawlSearchButton.disabled = false;
-  deepSearchButton.disabled = false;
+  const closing =
+    !last || last.reason === "reached"
+      ? "探し終わりました。"
+      : last.reason === "budget"
+        ? "いったん止めました。もう一度押すと続きから探します。"
+        : "たどれる一覧をすべて読みました。誰の一覧にも出てこない人は見つけられません。";
+  finish(`${closing}${last ? `（${countText()}）` : ""}`, false);
 });
+
+function paintCrawlLists(found) {
+  [
+    [found.oneWay, crawlOneWayList, crawlOneWayCount],
+    [found.followBack, crawlFollowBackList, crawlFollowBackCount],
+  ].forEach(([people, listEl, countEl]) => {
+    countEl.textContent = `（${people.size.toLocaleString()}人）`;
+    listEl.innerHTML = [...people.values()]
+      .map(
+        (account) => `
+          <li>
+            <img src="${escapeHtml(account.profileImage || DEFAULT_AVATAR)}" alt="" loading="lazy">
+            <a href="${escapeHtml(account.noteUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(account.name)}</a>
+          </li>
+        `
+      )
+      .join("");
+  });
+}
 
 function isVersionAtLeast(version, minimum) {
   const a = String(version || "").split(".").map(Number);
@@ -1077,8 +1115,7 @@ function isVersionAtLeast(version, minimum) {
 }
 
 function showCrawlStatus(message, isError) {
-  crawlSearchStatus.hidden = false;
-  crawlSearchStatus.className = isError ? "deep-method__status error" : "deep-method__status";
+  crawlSearchStatus.className = isError ? "crawl-live__status error" : "crawl-live__status";
   crawlSearchStatus.textContent = message;
 }
 
