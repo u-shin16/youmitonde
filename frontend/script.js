@@ -1078,7 +1078,7 @@ function isVersionAtLeast(version, minimum) {
 
 function showCrawlStatus(message, isError) {
   crawlSearchStatus.hidden = false;
-  crawlSearchStatus.className = isError ? "status error" : "status";
+  crawlSearchStatus.className = isError ? "deep-method__status error" : "deep-method__status";
   crawlSearchStatus.textContent = message;
 }
 
@@ -1094,7 +1094,7 @@ function toDeepAccount(result) {
 
 function showDeepStatus(message, isError) {
   deepSearchStatus.hidden = false;
-  deepSearchStatus.className = isError ? "status error" : "status";
+  deepSearchStatus.className = isError ? "deep-method__status error" : "deep-method__status";
   deepSearchStatus.textContent = message;
 }
 
