@@ -87,21 +87,24 @@ async function runAction({ requestId, action, targets }, port, state) {
   post(port, state, { type: "done", requestId });
 }
 
-// 解除を送る直前に、今の関係を1人ずつ見直す。
-// 一覧の印は読んだ時点のもので、そのあとフォローを返してくれた人が混ざりうる。
-// 返してくれていた人を解除してしまうと取り返しがつかないので、ここで止める。
+// フォローしてくれている人は絶対に解除しない。
+// 一覧の印は読んだ時点のもので、そのあとフォローを返してくれた人が混ざりうるので、
+// 解除を送る直前に必ず今の関係を1人ずつ見直す。「フォローされていない」とはっきり
+// 確認できたときだけ解除を送り、確認できなかった場合（通信の失敗、ログアウト、
+// 応答の形が変わった等）も解除しない。
 async function unfollowIfStillOneWay(tabId, target) {
   const urlname = (target && target.urlname) || null;
-  if (urlname) {
-    const relation = await fetchRelation(tabId, target);
-    if (relation.gone) return { urlname, success: false, error: "アカウントが見つかりませんでした" };
-    if (relation.error) return { urlname, success: false, error: relation.error };
-    if (relation.isFollowed) {
-      return { urlname, success: false, skipped: true, error: "フォローを返してくれていたので解除しませんでした" };
-    }
-    if (!relation.isFollowing) return { urlname, success: true, error: null }; // すでに解除済み
-    await sleep(PRECHECK_DELAY_MS);
+  const refuse = (error) => ({ urlname, success: false, skipped: true, error });
+  if (!urlname) return refuse("相手を特定できなかったので解除しませんでした");
+
+  const relation = await fetchRelation(tabId, target);
+  if (relation.gone) return refuse("アカウントが見つかりませんでした");
+  if (relation.error) return refuse(`今の関係を確認できなかったので解除しませんでした（${relation.error}）`);
+  if (relation.isFollowed === true) return refuse("フォローしてくれている人なので解除しませんでした");
+  if (relation.isFollowed !== false || relation.isFollowing !== true) {
+    return refuse("今の関係を確認できなかったので解除しませんでした");
   }
+  await sleep(PRECHECK_DELAY_MS);
   return sendFollowRequest(tabId, target, "DELETE");
 }
 
@@ -190,8 +193,10 @@ async function fetchRelation(tabId, target) {
     key: data.key,
     name: data.nickname || data.name || urlname,
     profileImage: data.userProfileImagePath,
-    isFollowing: data.isFollowing === true,
-    isFollowed: data.isFollowed === true,
+    // 応答にこの項目が無いときは「分からない」（null）にする。false と決めつけると、
+    // フォローしてくれている人を「されていない」と読み違えるおそれがある。
+    isFollowing: typeof data.isFollowing === "boolean" ? data.isFollowing : null,
+    isFollowed: typeof data.isFollowed === "boolean" ? data.isFollowed : null,
   };
 }
 

@@ -17,6 +17,11 @@ const DEEP_SEARCH_MAX_ROUNDS = 10; // 1回ぶん（約75分）で区切られる
 const crawlSearchStatus = document.getElementById("crawl-search-status");
 const crawlProgress = document.getElementById("crawl-progress");
 const CRAWL_MIN_EXTENSION_VERSION = "1.3"; // 「たどって探す」が入った拡張機能の版
+// これより古い拡張機能は、解除の直前に「フォローしてくれていないか」を見直さない。
+// フォローしてくれている人を解除しないために、古い版では解除そのものを止める。
+const SAFE_UNFOLLOW_MIN_EXTENSION_VERSION = "1.4";
+const OLD_EXTENSION_UNFOLLOW_MESSAGE =
+  "拡張機能が古いため、フォロー解除を止めました。拡張機能を新しいものに入れ替えて、ページを再読み込みしてください";
 let checkedUrlname = null; // いま結果を表示しているnote ID
 const toastEl = document.getElementById("toast");
 const REQUIRED_COOKIE_MESSAGE = "アカウントチェックにはnote.comのCookie文字列が必要です";
@@ -71,6 +76,9 @@ const extensionBridge = (() => {
       return version;
     },
     run(action, targets, onProgress) {
+      if (action === "unfollow" && !isVersionAtLeast(version, SAFE_UNFOLLOW_MIN_EXTENSION_VERSION)) {
+        return Promise.reject(new Error(OLD_EXTENSION_UNFOLLOW_MESSAGE));
+      }
       return new Promise((resolve, reject) => {
         const requestId = `youmitonde-${nextId++}`;
         const results = [];
@@ -1020,8 +1028,9 @@ async function searchFromLikes(found, onProgress) {
   let checked = 0;
   await extensionBridge.run("relations", candidates, (result) => {
     checked += 1;
-    if (result.isFollowing && !result.isFollowed) found.oneWay.set(result.urlname, toDeepAccount(result));
-    else if (result.isFollowed && !result.isFollowing) found.followBack.set(result.urlname, toDeepAccount(result));
+    // 関係がはっきり分かったときだけ一覧に入れる（分からないものを片思い扱いにしない）。
+    if (result.isFollowing === true && result.isFollowed === false) found.oneWay.set(result.urlname, toDeepAccount(result));
+    else if (result.isFollowed === true && result.isFollowing === false) found.followBack.set(result.urlname, toDeepAccount(result));
     if (onProgress && (checked % 10 === 0 || checked === candidates.length)) onProgress(checked, candidates.length);
   });
 }
