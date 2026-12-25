@@ -840,3 +840,7 @@ body {
   margin-top: 10px;
   accent-color: var(--green-dark);
 }
+
+.dev-crawl__bar[hidden] {
+  display: none;
+}
