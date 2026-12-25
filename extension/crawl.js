@@ -24,6 +24,11 @@ const CRAWL_DEFAULTS = {
   maxPage: 50, // 51ページ目は空で返る
   perPage: 20, // これより大きくしても20件しか返らない
   saveEvery: 40, // 一覧を40本読むごとに途中経過を保存する
+  // 見つかる人が減ってきたら、そこで終える。直近この回数の通信で、新しく見つかった
+  // 「フォロー中」がこの人数に届かなければ終わり。残りは他人の一覧にほとんど出てこない人で、
+  // 探し続けても1人見つけるのに何十秒もかかる。全員に届くまで回すと何時間にもなる。
+  slowWindow: 120,
+  slowMinFresh: 12,
   doneRatio: 0.98, // 退会した人などで人数は合い切らないので、ほぼ届いたら終わる
   maxSavedAgeMs: 24 * 60 * 60 * 1000, // 印は読んだ時点のもの。古い途中経過は使わない
 };
@@ -191,6 +196,17 @@ async function crawlFollowGraph({ username, fetchJson, sleep, emit, load, save, 
     return Math.max(arm.fresh / arm.pages, 0.01);
   };
 
+  // 直近 slowWindow 回の通信で見つかった人数。少なくなったら探すのをやめる。
+  const windowFresh = [];
+  let windowSum = 0;
+  const noteYield = (fresh) => {
+    windowFresh.push(fresh);
+    windowSum += fresh;
+    if (windowFresh.length > opt.slowWindow) windowSum -= windowFresh.shift();
+  };
+  const slowedDown = () =>
+    opt.slowWindow > 0 && windowFresh.length >= opt.slowWindow && windowSum < opt.slowMinFresh;
+
   const budgetLeft = () => requests < opt.maxRequests;
   const reached = () => confirmed >= followingCount * opt.doneRatio;
 
@@ -222,6 +238,7 @@ async function crawlFollowGraph({ username, fetchJson, sleep, emit, load, save, 
 
       crawlPages += 1;
       crawlFresh += fresh;
+      noteYield(fresh);
       const arm = arms.get(key) || { pages: 0, fresh: 0 };
       arm.pages += 1;
       arm.fresh += fresh;
@@ -229,7 +246,7 @@ async function crawlFollowGraph({ username, fetchJson, sleep, emit, load, save, 
       recent.push(fresh);
       if (recent.length > 3) recent.shift();
 
-      if (stale >= opt.staleLimit || reached()) break;
+      if (stale >= opt.staleLimit || reached() || slowedDown()) break;
       if (opt.lowYieldRatio > 0 && recent.length === 3 && crawlPages >= opt.lowYieldWarmup) {
         const recentAvg = (recent[0] + recent[1] + recent[2]) / 3;
         if (recentAvg < (crawlFresh / crawlPages) * opt.lowYieldRatio) break;
@@ -268,6 +285,10 @@ async function crawlFollowGraph({ username, fetchJson, sleep, emit, load, save, 
       if (cancelled()) return null;
       if (reached()) {
         reason = "reached";
+        break;
+      }
+      if (slowedDown()) {
+        reason = "slow";
         break;
       }
       if (!budgetLeft()) break;

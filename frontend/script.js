@@ -13,7 +13,7 @@ const cookieHelpBody = document.getElementById("cookie-help-body");
 const extensionsUrlCopy = document.getElementById("extensions-url-copy");
 const deepSearchPanel = document.getElementById("deep-search");
 let deepSearchRunning = false;
-const DEEP_SEARCH_MAX_ROUNDS = 10; // 1回ぶん（約75分）で区切られるので、続きを自動で始める回数の上限
+const DEEP_SEARCH_MAX_ROUNDS = 4; // 1回ぶん（約75分）で区切られるので、続きを自動で始める回数の上限
 const crawlSearchStatus = document.getElementById("crawl-search-status");
 const crawlProgress = document.getElementById("crawl-progress");
 const CRAWL_MIN_EXTENSION_VERSION = "1.3"; // 「たどって探す」が入った拡張機能の版
@@ -306,19 +306,25 @@ function createAccountPanel({
     countEl.textContent = lastUnknownCount > 0
       ? `（${accounts.length}人 ／ ${lastUnknownCount.toLocaleString()}人は確認できませんでした）`
       : `（${accounts.length}人）`;
-    listEl.innerHTML = accounts
-      .map(
-        (account) => `
+    listEl.innerHTML = accounts.map(rowHtml).join("");
+    updateButtonState();
+  }
+
+  function paintCount() {
+    countEl.textContent = lastUnknownCount > 0
+      ? `（${accounts.length}人 ／ ${lastUnknownCount.toLocaleString()}人は確認できませんでした）`
+      : `（${accounts.length}人）`;
+  }
+
+  function rowHtml(account) {
+    return `
           <li data-urlname="${escapeHtml(account.urlname)}">
             <input type="checkbox" class="account-checkbox" data-urlname="${escapeHtml(account.urlname)}">
             <img src="${account.profileImage || DEFAULT_AVATAR}" alt="${escapeHtml(account.name)}">
             <a href="${account.noteUrl}" target="_blank" rel="noopener noreferrer">${escapeHtml(account.name)}</a>
             <span class="row-status"></span>
           </li>
-        `
-      )
-      .join("");
-    updateButtonState();
+        `;
   }
 
   toggleEl.addEventListener("click", () => {
@@ -521,19 +527,38 @@ function createAccountPanel({
       paintList();
       return true;
     },
-    // 1,000人の壁の先で見つかった人を、あとから同じ一覧へ足す。
+    // 1,000人の壁の先で見つかった人を、同じ一覧へ足す。探している最中に何度も呼ばれるので、
+    // 一覧を描き直さず下へ足すだけにする（付けたチェックや、閉じた一覧をそのままにする）。
     append(extraAccounts) {
       const known = new Set(accounts.map((a) => a.urlname));
       const added = extraAccounts.filter((a) => a && a.urlname && !known.has(a.urlname));
       if (added.length === 0) return 0;
 
+      const wasEmpty = accounts.length === 0;
       accounts = accounts.concat(added);
       emptyEl.hidden = true;
       sectionEl.hidden = false;
-      paintList();
-      bodyEl.hidden = false;
-      toggleEl.textContent = "隠す";
+      if (wasEmpty) listEl.innerHTML = "";
+      listEl.insertAdjacentHTML("beforeend", added.map(rowHtml).join(""));
+      if (selectAllEl.checked) {
+        listEl.querySelectorAll(".account-checkbox:not(:disabled)").forEach((checkbox) => (checkbox.checked = true));
+      }
+      paintCount();
+      updateButtonState();
+      if (wasEmpty) {
+        bodyEl.hidden = false;
+        toggleEl.textContent = "隠す";
+      }
       return added.length;
+    },
+    // 探している途中で関係が変わった人（例：フォローを返してくれた）を一覧から外す。
+    remove(urlname) {
+      if (!accounts.some((a) => a.urlname === urlname)) return;
+      accounts = accounts.filter((a) => a.urlname !== urlname);
+      const row = listEl.querySelector(`li[data-urlname="${cssEscape(urlname)}"]`);
+      if (row) row.remove();
+      paintCount();
+      updateButtonState();
     },
     renderUnavailable(message) {
       accounts = [];
@@ -915,8 +940,9 @@ function renderResult(data) {
 //      ログイン中に他人の一覧を読むと、並んでいる1人ずつに自分との関係が付いてくる。
 //   2. スキの履歴から候補を集めて、1人ずつ関係を確かめる。
 //      1でたどれる一覧を読み切っても届かなかったとき、または拡張機能が古いときに使う。
-// 画面に出すのは「○人 / ○人」の途中経過だけ。見つかった人は、終わったときに
-// 下の一覧へまとめて足す。通信はすべて拡張機能（利用者自身のChrome）から送る。
+// 画面に出すのは「○人 / ○人」の途中経過だけ。見つかった人は、見つかるたびに
+// 下の一覧へ足していく（終わるまで待たなくても、出た人から解除を始められる）。
+// 通信はすべて拡張機能（利用者自身のChrome）から送る。
 async function runDeepSearch() {
   if (deepSearchRunning || !checkedUrlname) return; // 前の分がまだ走っている
   deepSearchRunning = true;
@@ -932,11 +958,17 @@ async function runDeepSearch() {
   let countText = "";
   const withCount = (text) => (countText ? `${text} ${countText}` : text);
 
-  const finish = (message, isError) => {
-    deepSearchRunning = false;
-    if (checkedUrlname !== urlname) return; // 探している間に別のアカウントを調べ始めた
+  // 見つかった分を下の一覧へ出す。探している間に別のアカウントを調べ始めたら出さない。
+  const flush = () => {
+    if (checkedUrlname !== urlname) return;
     unfollowPanel.append([...found.oneWay.values()]);
     followPanel.append([...found.followBack.values()]);
+  };
+
+  const finish = (message, isError) => {
+    deepSearchRunning = false;
+    if (checkedUrlname !== urlname) return;
+    flush();
     showCrawlStatus(message, isError);
     crawlProgress.hidden = true;
   };
@@ -955,6 +987,10 @@ async function runDeepSearch() {
             found.oneWay.delete(result.urlname);
             found.followBack.delete(result.urlname);
             if (found[result.category]) found[result.category].set(result.urlname, toDeepAccount(result));
+            if (checkedUrlname === urlname) {
+              if (result.category !== "oneWay") unfollowPanel.remove(result.urlname);
+              if (result.category !== "followBack") followPanel.remove(result.urlname);
+            }
             return;
           }
           if (result.kind === "wait") {
@@ -966,6 +1002,7 @@ async function runDeepSearch() {
             countText = `${result.confirmed.toLocaleString()}人 / ${result.followingCount.toLocaleString()}人`;
             crawlProgress.max = result.followingCount;
             crawlProgress.value = Math.min(result.confirmed, result.followingCount);
+            flush();
             if (result.final) reason = result.reason;
             else showCrawlStatus(withCount("探しています…"), false);
           }

@@ -166,6 +166,27 @@ const latest = (events) => {
     assert(h2.stored() && h2.stored().people.length > 0);
     console.log("4 ok: 429で待機、連続4回で中止");
   }
+  // 5. 見つかる人が減ってきたら、読める一覧が残っていても終える（全員に届くまで何時間も回さない）
+  {
+    // 人数だけ多く見せる：実際にたどって届くのは200人だが、フォロー中は2,000人と返す
+    const inflate = (world) => {
+      const real = world.fetchJson;
+      world.fetchJson = async (url) =>
+        url.endsWith("/creators/me") ? { status: 200, body: { data: { followingCount: 2000 } } } : real(url);
+      return world;
+    };
+    const all = harness(inflate(makeWorld()), { maxRequests: 5000, slowWindow: 0 });
+    const full = await all.run();
+    assert.strictEqual(full.reason, "exhausted");
+
+    const h = harness(inflate(makeWorld()), { maxRequests: 5000, slowWindow: 30, slowMinFresh: 3 });
+    const result = await h.run();
+    assert.strictEqual(result.reason, "slow");
+    assert(result.requests < full.requests * 0.7, `早く終わっていない: ${result.requests} / ${full.requests}`);
+    assert(result.confirmed >= full.confirmed * 0.9, `取りこぼしが多い: ${result.confirmed} / ${full.confirmed}`);
+    assert.strictEqual(h.stored(), null); // 終わったので途中経過は残さない
+    console.log(`5 ok: 通信${full.requests}回 → ${result.requests}回、${full.confirmed}人 → ${result.confirmed}人`);
+  }
   console.log("all ok");
 })().catch((err) => {
   console.error(err);
