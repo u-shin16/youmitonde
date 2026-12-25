@@ -15,7 +15,27 @@ const deepSearchPanel = document.getElementById("deep-search");
 let deepSearchRunning = false;
 const settledUrlnames = new Set(); // この画面で解除・フォローが済んだ人
 const DEEP_SEARCH_MAX_ROUNDS = 4; // 1回ぶん（約75分）で区切られるので、続きを自動で始める回数の上限
+const deepSearchStart = document.getElementById("deep-search-start");
+// 1,000人より奥を探す機能は開発者だけが使う。普通の利用者には見せず、見えている1,000人の中だけを調べる。
+// 一度 ?dev=1 を付けて開くとこのブラウザで有効になり、?dev=0 で戻る。
+const DEV_MODE_KEY = "mitondeDevMode";
+const devMode = (() => {
+  try {
+    const params = new URLSearchParams(location.search);
+    if (params.has("dev")) {
+      if (params.get("dev") === "1") localStorage.setItem(DEV_MODE_KEY, "1");
+      else localStorage.removeItem(DEV_MODE_KEY);
+      params.delete("dev");
+      const rest = params.toString();
+      history.replaceState(null, "", location.pathname + (rest ? `?${rest}` : "") + location.hash);
+    }
+    return localStorage.getItem(DEV_MODE_KEY) === "1";
+  } catch (err) {
+    return false;
+  }
+})();
 const crawlSearchStatus = document.getElementById("crawl-search-status");
+const crawlLive = document.getElementById("crawl-live");
 const crawlProgress = document.getElementById("crawl-progress");
 const CRAWL_MIN_EXTENSION_VERSION = "1.3"; // 「たどって探す」が入った拡張機能の版
 // これより古い拡張機能は、解除の直前に「フォローしてくれていないか」を見直さない。
@@ -928,16 +948,24 @@ function renderResult(data) {
     );
   }
 
+  // 1,000人より奥を探すのは開発者だけ（時間がかかるため、普通の利用者には出さない）。
   // 壁に当たっていないなら探す先が無い。探す通信は拡張機能からしか送れない
   // （サーバーの1つのIPからまとめて投げるとnote.comにブロックされる）。
-  // チェックしたら、そのまま1,000人より奥も探す。押すボタンは増やさない。
+  // 自動では始めず、ボタンを押したときだけ探す。
   // 前の分がまだ探している最中なら、進み具合を出したままにする。
-  deepSearchPanel.hidden = !deepSearchRunning;
+  const canDeepSearch = devMode && data.capped && extensionBridge.available;
+  deepSearchPanel.hidden = !(deepSearchRunning || canDeepSearch);
+  deepSearchStart.hidden = deepSearchRunning || !canDeepSearch;
   if (deepSearchRunning) cappedWarning.hidden = true;
-  else if (data.capped && extensionBridge.available) runDeepSearch();
+  else if (canDeepSearch) crawlLive.hidden = true; // 押すまではボタンだけ出す
 }
 
-// 1,000人より奥を探す。チェックのあとに自動で始まり、中では2通りの探し方を続けて使う。
+deepSearchStart.addEventListener("click", () => {
+  deepSearchStart.hidden = true;
+  runDeepSearch();
+});
+
+// 1,000人より奥を探す（開発者用）。ボタンを押すと始まり、中では2通りの探し方を続けて使う。
 //   1. フォロー中の人たちのフォロー一覧をたどる（拡張機能 1.3 以上）。
 //      ログイン中に他人の一覧を読むと、並んでいる1人ずつに自分との関係が付いてくる。
 //   2. スキの履歴から候補を集めて、1人ずつ関係を確かめる。
@@ -951,6 +979,7 @@ async function runDeepSearch() {
   const urlname = checkedUrlname;
 
   deepSearchPanel.hidden = false;
+  crawlLive.hidden = false;
   cappedWarning.hidden = true; // 「途中までしか確認できていません」は、これから探すので出さない
   crawlProgress.hidden = false;
   crawlProgress.removeAttribute("value"); // 人数が分かるまでは「動いている」表示にする
