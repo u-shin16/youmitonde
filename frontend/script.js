@@ -953,7 +953,8 @@ function renderResult(data) {
   // （サーバーの1つのIPからまとめて投げるとnote.comにブロックされる）。
   // 自動では始めず、ボタンを押したときだけ探す。
   // 前の分がまだ探している最中なら、進み具合を出したままにする。
-  const canDeepSearch = devMode && data.capped && extensionBridge.available;
+  // 拡張機能が見つからなくてもボタンは出す（押したときに理由を出す）。出ないと原因が分からないため。
+  const canDeepSearch = devMode && data.capped;
   deepSearchPanel.hidden = !(deepSearchRunning || canDeepSearch);
   deepSearchStart.hidden = deepSearchRunning || !canDeepSearch;
   if (deepSearchRunning) cappedWarning.hidden = true;
@@ -961,6 +962,12 @@ function renderResult(data) {
 }
 
 deepSearchStart.addEventListener("click", () => {
+  if (!extensionBridge.available) {
+    crawlLive.hidden = false;
+    crawlProgress.hidden = true;
+    showCrawlStatus("拡張機能「よう見とんで ヘルパー」が見つかりません。拡張機能を有効にして、このページを再読み込みしてください", true);
+    return;
+  }
   deepSearchStart.hidden = true;
   runDeepSearch();
 });
