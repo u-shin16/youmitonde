@@ -63,6 +63,9 @@ const extensionBridge = (() => {
     get available() {
       return version !== null;
     },
+    get version() {
+      return version;
+    },
     run(action, targets, onProgress) {
       return new Promise((resolve, reject) => {
         const requestId = `youmitonde-${nextId++}`;
@@ -798,6 +801,7 @@ function hideAll() {
   authWarningEl.hidden = true;
   deepSearchPanel.hidden = true;
   deepSearchStatus.hidden = true;
+  if (!devCrawlRunning) devCrawlPanel.hidden = true;
   unfollowPanel.render([]);
   followPanel.render([]);
   profileCard.innerHTML = "";
@@ -898,6 +902,15 @@ function renderResult(data) {
   deepSearchPanel.hidden = !(data.capped && extensionBridge.available);
   deepSearchButton.disabled = false;
   deepSearchStatus.hidden = true;
+
+  // 開発者モードのときだけ、フォロー一覧をたどって探す欄を出す
+  if (devMode && !devCrawlRunning) {
+    devCrawlUrlname = data.creator.urlname;
+    devCrawlPanel.hidden = !data.capped;
+    devCrawlButton.disabled = false;
+    devCrawlStatus.hidden = true;
+    devCrawlProgress.hidden = true;
+  }
 }
 
 // 1,000人の壁の先を探す。
@@ -978,6 +991,122 @@ deepSearchButton.addEventListener("click", async () => {
     false
   );
   deepSearchButton.disabled = false;
+});
+
+// ---- 開発者モード ----------------------------------------------------------
+// フォロー一覧をたどって1,000人の壁の先を探す機能は、開発者だけが使う。
+// 一度 ?dev=1 を付けて開くとこのブラウザで有効になり、?dev=0 で戻る。
+// 一般の人の画面・動きには関わらない。
+const DEV_MODE_KEY = "mitondeDevMode";
+const DEV_CRAWL_MIN_EXTENSION_VERSION = "1.8"; // 探索（crawl）が入っている拡張機能の版
+const DEV_CRAWL_MAX_ROUNDS = 4; // 1回ぶん（約50〜75分）で区切られるので、続きを自動で始める回数の上限
+const devMode = (() => {
+  try {
+    const params = new URLSearchParams(location.search);
+    if (params.has("dev")) {
+      if (params.get("dev") === "1") localStorage.setItem(DEV_MODE_KEY, "1");
+      else localStorage.removeItem(DEV_MODE_KEY);
+      params.delete("dev");
+      const rest = params.toString();
+      history.replaceState(null, "", location.pathname + (rest ? `?${rest}` : "") + location.hash);
+    }
+    return localStorage.getItem(DEV_MODE_KEY) === "1";
+  } catch (err) {
+    return false;
+  }
+})();
+const devCrawlPanel = document.getElementById("dev-crawl");
+const devCrawlButton = document.getElementById("dev-crawl-button");
+const devCrawlStatus = document.getElementById("dev-crawl-status");
+const devCrawlProgress = document.getElementById("dev-crawl-progress");
+let devCrawlRunning = false;
+let devCrawlUrlname = null;
+
+function isVersionAtLeast(version, minimum) {
+  const a = String(version || "").split(".").map(Number);
+  const b = minimum.split(".").map(Number);
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const diff = (a[i] || 0) - (b[i] || 0);
+    if (diff !== 0) return diff > 0;
+  }
+  return true;
+}
+
+function showDevCrawlStatus(message, isError) {
+  devCrawlStatus.hidden = false;
+  devCrawlStatus.className = isError ? "status error" : "status";
+  devCrawlStatus.textContent = message;
+}
+
+devCrawlButton.addEventListener("click", async () => {
+  if (devCrawlRunning || !devCrawlUrlname) return;
+  if (!extensionBridge.available) {
+    showDevCrawlStatus("拡張機能「よう見とんで ヘルパー」が見つかりません。拡張機能を有効にして、このページを再読み込みしてください", true);
+    return;
+  }
+  if (!isVersionAtLeast(extensionBridge.version, DEV_CRAWL_MIN_EXTENSION_VERSION)) {
+    showDevCrawlStatus(`拡張機能が古いです（${extensionBridge.version}）。新しいZIPで入れ直して、このページを再読み込みしてください`, true);
+    return;
+  }
+
+  const urlname = devCrawlUrlname;
+  devCrawlRunning = true;
+  devCrawlButton.disabled = true;
+  devCrawlProgress.hidden = false;
+  devCrawlProgress.removeAttribute("value"); // 人数が分かるまでは「動いている」表示
+  showDevCrawlStatus("探しています…（note.comのタブを開いたままにしてください）", false);
+
+  const found = { oneWay: new Map(), followBack: new Map() };
+  let countText = "";
+  const withCount = (text) => (countText ? `${text} ${countText}` : text);
+  const flush = () => {
+    unfollowPanel.append([...found.oneWay.values()]);
+    followPanel.append([...found.followBack.values()]);
+  };
+
+  let reason = null;
+  try {
+    for (let round = 0; round < DEV_CRAWL_MAX_ROUNDS; round += 1) {
+      reason = null;
+      await extensionBridge.run("crawl", [{ urlname }], (result) => {
+        if (result.kind === "person") {
+          found.oneWay.delete(result.urlname);
+          found.followBack.delete(result.urlname);
+          if (found[result.category]) found[result.category].set(result.urlname, toDeepAccount(result));
+          return;
+        }
+        if (result.kind === "wait") {
+          const minutes = Math.ceil(result.remainingMs / 60000);
+          showDevCrawlStatus(`note.comに止められたので待っています（あと約${minutes}分）`, false);
+          return;
+        }
+        if (result.kind === "stats") {
+          countText = `${result.confirmed.toLocaleString()}人 / ${result.followingCount.toLocaleString()}人`;
+          devCrawlProgress.max = result.followingCount;
+          devCrawlProgress.value = Math.min(result.confirmed, result.followingCount);
+          flush();
+          if (result.final) reason = result.reason;
+          else showDevCrawlStatus(withCount("探しています…"), false);
+        }
+      });
+      if (reason !== "budget") break;
+    }
+    flush();
+    showDevCrawlStatus(
+      withCount(
+        (reason === "budget" ? "いったん止めました。もう一度押すと続きから探します。" : "探し終わりました。") +
+          `片思い${found.oneWay.size}人・フォロー返し忘れ${found.followBack.size}人。`
+      ),
+      false
+    );
+  } catch (err) {
+    flush();
+    showDevCrawlStatus(withCount(err.message || "途中で止まりました"), true);
+  } finally {
+    devCrawlRunning = false;
+    devCrawlButton.disabled = false;
+    devCrawlProgress.hidden = true;
+  }
 });
 
 function toDeepAccount(result) {
