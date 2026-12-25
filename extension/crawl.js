@@ -10,7 +10,10 @@
 // background.js からは importScripts で、テストからは require で読み込む。
 
 const CRAWL_DEFAULTS = {
-  delayMs: 1500, // 1秒に3〜4回で読むと数百回で429になった。1.5秒間隔では止められていない
+  // 1秒に3〜4回で読むと数百回で429になった。1.5秒間隔では止められていない。
+  // まず1秒で読み、一度でも止められたら、それ以降は1.5秒に戻す（onBlocked で次回以降にも伝える）。
+  delayMs: 1000,
+  safeDelayMs: 1500,
   blockWaitMs: 10 * 60 * 1000, // 429/403が返ったら10分待ってやり直す
   maxBlocks: 4, // 4回続いたら中止
   heartbeatMs: 20 * 1000, // 待っている間も画面へ知らせる（Service Workerを眠らせない役目も兼ねる）
@@ -28,14 +31,21 @@ const CRAWL_DEFAULTS = {
   // 「フォロー中」がこの人数に届かなければ終わり。残りは他人の一覧にほとんど出てこない人で、
   // 探し続けても1人見つけるのに何十秒もかかる。全員に届くまで回すと何時間にもなる。
   slowWindow: 120,
-  slowMinFresh: 12,
+  slowMinFresh: 30,
   doneRatio: 0.98, // 退会した人などで人数は合い切らないので、ほぼ届いたら終わる
   maxSavedAgeMs: 24 * 60 * 60 * 1000, // 印は読んだ時点のもの。古い途中経過は使わない
 };
 
 const NOTE_API = "https://note.com/api/v2";
 
-async function crawlFollowGraph({ username, fetchJson, sleep, emit, load, save, clear, cancelled, now, options }) {
+// 途中経過の形。これと違う番号で保存されたものは使わない。
+// 2: 解除済みの人が「フォロー中」のまま残っていた古い途中経過を捨てるために上げた。
+const SNAPSHOT_VERSION = 2;
+
+// overrides: 探している間にこの拡張機能でフォロー/解除した人（urlname → 今フォロー中か）。
+//   保存する途中経過へ反映し、解除済みの人が次回「フォロー中」として出てこないようにする。
+// onBlocked: note.comに止められたときに呼ぶ。次回から間隔を広げるための合図。
+async function crawlFollowGraph({ username, fetchJson, sleep, emit, load, save, clear, cancelled, now, options, overrides, onBlocked }) {
   const opt = { ...CRAWL_DEFAULTS, ...(options || {}) };
   const clock = now || (() => Date.now());
   const me = String(username || "").toLowerCase();
@@ -44,6 +54,7 @@ async function crawlFollowGraph({ username, fetchJson, sleep, emit, load, save, 
   let requests = 0;
   let lastRequestAt = null;
   let blocks = 0;
+  let delayMs = opt.delayMs;
 
   // 一覧やプロフィールを1回読む。間隔・アクセス過多のときの待ちはここで面倒を見る。
   // plain: 止められても待たずにそのまま返す（ログイン確認用。未ログインが403で返っても10分待たない）
@@ -51,7 +62,7 @@ async function crawlFollowGraph({ username, fetchJson, sleep, emit, load, save, 
     let retried = false;
     for (;;) {
       if (cancelled()) return { status: -1 };
-      const wait = lastRequestAt === null ? 0 : lastRequestAt + opt.delayMs - clock();
+      const wait = lastRequestAt === null ? 0 : lastRequestAt + delayMs - clock();
       if (wait > 0) await sleep(wait);
       lastRequestAt = clock();
       requests += 1;
@@ -59,6 +70,10 @@ async function crawlFollowGraph({ username, fetchJson, sleep, emit, load, save, 
 
       if (!plain && (response.status === 429 || response.status === 403)) {
         blocks += 1;
+        if (delayMs < opt.safeDelayMs) {
+          delayMs = opt.safeDelayMs;
+          if (onBlocked) await onBlocked();
+        }
         if (blocks >= opt.maxBlocks) {
           throw new Error("note.comに何度もアクセスを止められたため中止しました。時間をおいてもう一度押すと続きから始まります");
         }
@@ -126,6 +141,7 @@ async function crawlFollowGraph({ username, fetchJson, sleep, emit, load, save, 
   const saved = await load();
   const resumed = !!(
     saved &&
+    saved.version === SNAPSHOT_VERSION &&
     String(saved.username || "").toLowerCase() === me &&
     clock() - (saved.savedAt || 0) < opt.maxSavedAgeMs
   );
@@ -138,12 +154,18 @@ async function crawlFollowGraph({ username, fetchJson, sleep, emit, load, save, 
     });
   }
 
-  const snapshot = () => ({
-    username,
-    savedAt: clock(),
-    people: [...people.values()],
-    doneLists: [...doneLists],
-  });
+  const snapshot = () => {
+    const changed = overrides ? overrides() : null;
+    return {
+      version: SNAPSHOT_VERSION,
+      username,
+      savedAt: clock(),
+      people: [...people.values()].map((p) =>
+        changed && changed.has(p.urlname) ? { ...p, isFollowing: changed.get(p.urlname) } : p
+      ),
+      doneLists: [...doneLists],
+    };
+  };
   const stats = (extra) =>
     emit({ kind: "stats", requests, confirmed, followingCount, lists: doneLists.size, resumed, ...(extra || {}) });
 

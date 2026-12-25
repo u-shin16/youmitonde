@@ -26,6 +26,8 @@ const TAB_READY_TIMEOUT_MS = 20000;
 const TAB_POLL_INTERVAL_MS = 300;
 const PRECHECK_DELAY_MS = 600; // 解除の直前に関係を見直してから、解除を送るまでの間隔
 const CRAWL_STORAGE_PREFIX = "crawl:";
+const CRAWL_SLOW_KEY = "crawlSlowUntil"; // 止められたあと、いつまで間隔を広げておくか
+const CRAWL_SLOW_DAYS = 7;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -72,6 +74,9 @@ async function runAction({ requestId, action, targets }, port, state) {
         action === "unfollow"
           ? await unfollowIfStillOneWay(tab.id, targets[index])
           : await sendFollowRequest(tab.id, targets[index], method);
+      if (result && result.success && result.urlname) {
+        await rememberRelationChange(result.urlname, action === "follow");
+      }
       post(port, state, { type: "progress", requestId, result });
     }
   } finally {
@@ -108,6 +113,34 @@ async function unfollowIfStillOneWay(tabId, target) {
   return sendFollowRequest(tabId, target, "DELETE");
 }
 
+// フォロー/解除が成功したら、探索の途中経過にも反映する。
+// これをしないと、解除した人が古い印のまま「フォロー中でフォローされていない人」として
+// 次の探索でまた出てきてしまう。
+const relationChanges = new Map(); // urlname → 今フォロー中か（探索が動いている間の分）
+async function rememberRelationChange(urlname, isFollowing) {
+  relationChanges.set(urlname, isFollowing);
+  try {
+    const all = await chrome.storage.local.get(null);
+    const updates = {};
+    Object.keys(all).forEach((storageKey) => {
+      if (!storageKey.startsWith(CRAWL_STORAGE_PREFIX)) return;
+      const snapshot = all[storageKey];
+      if (!snapshot || !Array.isArray(snapshot.people)) return;
+      let touched = false;
+      snapshot.people.forEach((person) => {
+        if (person.urlname === urlname && person.isFollowing !== isFollowing) {
+          person.isFollowing = isFollowing;
+          touched = true;
+        }
+      });
+      if (touched) updates[storageKey] = snapshot;
+    });
+    if (Object.keys(updates).length > 0) await chrome.storage.local.set(updates);
+  } catch (err) {
+    // 途中経過を直せなくても、フォロー/解除そのものは成功している
+  }
+}
+
 // 1,000人の壁の先を、他人のフォロー一覧をたどって探す（中身は crawl.js）。
 // 読み取りだけ。途中経過は拡張機能の中に保存し、止まっても次回は続きから始める。
 // 保存するのは一覧に出てきた公開情報と関係の印だけで、Cookieは保存しない。
@@ -116,9 +149,15 @@ async function runCrawl({ requestId, targets }, port, state) {
   if (!username) throw new Error("note IDが分かりませんでした");
 
   const storageKey = CRAWL_STORAGE_PREFIX + String(username).toLowerCase();
+  // 前に1秒間隔で止められたことがあれば、しばらくは1.5秒で読む。
+  const slowUntil = (await chrome.storage.local.get(CRAWL_SLOW_KEY))[CRAWL_SLOW_KEY] || 0;
+  const options = Date.now() < slowUntil ? { delayMs: CRAWL_DEFAULTS.safeDelayMs } : {};
   const tab = await acquireNoteTab();
   try {
     await crawlFollowGraph({
+      options,
+      overrides: () => relationChanges,
+      onBlocked: () => chrome.storage.local.set({ [CRAWL_SLOW_KEY]: Date.now() + CRAWL_SLOW_DAYS * 24 * 60 * 60 * 1000 }),
       username,
       fetchJson: (url) => callInNoteTab(tab.id, url, "GET"),
       sleep,

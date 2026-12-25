@@ -13,6 +13,7 @@ const cookieHelpBody = document.getElementById("cookie-help-body");
 const extensionsUrlCopy = document.getElementById("extensions-url-copy");
 const deepSearchPanel = document.getElementById("deep-search");
 let deepSearchRunning = false;
+const settledUrlnames = new Set(); // この画面で解除・フォローが済んだ人
 const DEEP_SEARCH_MAX_ROUNDS = 4; // 1回ぶん（約75分）で区切られるので、続きを自動で始める回数の上限
 const crawlSearchStatus = document.getElementById("crawl-search-status");
 const crawlProgress = document.getElementById("crawl-progress");
@@ -484,6 +485,7 @@ function createAccountPanel({
 
       const rowStatus = row.querySelector(".row-status");
       if (result.success) {
+        settledUrlnames.add(result.urlname);
         row.classList.add("done");
         row.querySelector(".account-checkbox").disabled = true;
         row.querySelector(".account-checkbox").checked = false;
@@ -961,8 +963,11 @@ async function runDeepSearch() {
   // 見つかった分を下の一覧へ出す。探している間に別のアカウントを調べ始めたら出さない。
   const flush = () => {
     if (checkedUrlname !== urlname) return;
-    unfollowPanel.append([...found.oneWay.values()]);
-    followPanel.append([...found.followBack.values()]);
+    // この画面でもう解除・フォローした人は、探索が持っている印が古いので出さない
+    // （チェックし直したときに、解除済みの人がまた並ぶのを防ぐ）。
+    const open = (map) => [...map.values()].filter((a) => !settledUrlnames.has(a.urlname));
+    unfollowPanel.append(open(found.oneWay));
+    followPanel.append(open(found.followBack));
   };
 
   const finish = (message, isError) => {

@@ -113,8 +113,8 @@ const latest = (events) => {
     assert(world.calls.every((u) => u.startsWith("https://note.com/api/v2/")));
     // 同じ一覧の同じページを二度読まない
     assert.strictEqual(new Set(world.calls).size, world.calls.length);
-    // 通信の間隔は1.5秒以上
-    assert(h.time() >= (world.calls.length - 1) * 1500);
+    // 通信の間隔は1秒以上
+    assert(h.time() >= (world.calls.length - 1) * 1000);
     console.log(`1 ok: ${result.confirmed}/200人を確認、通信${result.requests}回、理由=${result.reason}`);
   }
 
@@ -186,6 +186,43 @@ const latest = (events) => {
     assert(result.confirmed >= full.confirmed * 0.9, `取りこぼしが多い: ${result.confirmed} / ${full.confirmed}`);
     assert.strictEqual(h.stored(), null); // 終わったので途中経過は残さない
     console.log(`5 ok: 通信${full.requests}回 → ${result.requests}回、${full.confirmed}人 → ${result.confirmed}人`);
+  }
+  // 6. 1秒間隔で始め、止められたらそれ以降は1.5秒に広げて、次回のために知らせる
+  {
+    const world = makeWorld();
+    world.blockOnce = 30;
+    const starts = [];
+    const real = world.fetchJson;
+    let clock = () => 0;
+    world.fetchJson = async (url) => {
+      starts.push(clock());
+      return real(url);
+    };
+    const h = harness(world, { maxRequests: 5000 });
+    clock = h.time;
+    let told = 0;
+    await h.run({ onBlocked: async () => { told += 1; } });
+    assert.strictEqual(told, 1);
+    const gaps = starts.slice(1).map((t, i) => t - starts[i]);
+    assert(gaps.slice(0, 28).every((g) => g >= 1000 && g < 1500), "止められる前は1秒間隔");
+    assert(gaps.slice(31).every((g) => g >= 1500), "止められたあとは1.5秒以上");
+    console.log("6 ok: 1秒 → 止められたら1.5秒");
+  }
+
+  // 7. 解除した人は、途中経過に「フォロー中」のまま残さない。古い形の途中経過は使わない
+  {
+    const world = makeWorld();
+    const h = harness(world, { maxRequests: 60 });
+    await h.run({ overrides: () => new Map([["u199", false]]) });
+    const kept = h.stored().people.find((p) => p.urlname === "u199");
+    assert(kept && kept.isFollowing === false, "解除した人がフォロー中のまま保存されている");
+
+    const old = harness(makeWorld(), { maxRequests: 5000 });
+    const stale = { username: "me", savedAt: 0, doneLists: [], people: [{ key: "k", urlname: "ghost", name: "G", isFollowing: true, isFollowed: false }] };
+    const result = await old.run({ load: async () => stale });
+    assert(!latest(old.events).has("ghost"), "古い途中経過の人が出ている");
+    assert(result.confirmed <= 200);
+    console.log("7 ok: 解除済みの人を残さない・古い途中経過は捨てる");
   }
   console.log("all ok");
 })().catch((err) => {
