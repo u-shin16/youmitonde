@@ -80,15 +80,15 @@
             </ol>
             <h4 class="cookie-method__sub">フォローが1,000人より多いとき</h4>
             <p>
-              note.comの一覧に出るのは新しい1,000人までです。拡張機能があれば、チェックしたときにそのまま、
-              フォロー中の人たちのフォロー一覧やスキの履歴をたどって、その奥にいる人も探します。
+              note.comの一覧に出るのは新しい1,000人までです。拡張機能があれば、チェックしたあとに結果の下の
+              「1,000人より奥も探す」を押すと、フォロー中の人たちのフォロー一覧やスキの履歴をたどって、その奥にいる人も探します。
               見つかった人は「フォローバックされていない人一覧」に足されます。
             </p>
             <ul class="cookie-steps">
-              <li>チェックする前に、別のタブでnote.comを開き、調べるアカウントでログインしておく</li>
+              <li>探す前に、別のタブでnote.comを開き、調べるアカウントでログインしておく</li>
               <li>探している間は、このページとnote.comのタブを開いたままにする</li>
               <li>時間がかかります（1,000人見つけるのに10〜20分ほど）</li>
-              <li>途中で止まっても、24時間以内ならもう一度チェックすると続きから始まる</li>
+              <li>途中で止まっても、24時間以内ならもう一度押すと続きから始まる</li>
               <li>誰の一覧にも出てこない人は見つけられないため、全員とは限りません</li>
             </ul>
           </section>
@@ -123,13 +123,6 @@
         フォロー/フォロワーが多いアカウントのため、note.com側の上限により一部しか確認できていない可能性があります。
       </p>
       <p id="auth-warning" class="warning auth-warning" hidden></p>
-
-      <div id="deep-search" class="bulk-panel deep-search" hidden>
-        <div id="crawl-live" class="crawl-live">
-          <p id="crawl-search-status" class="crawl-live__status" role="status"></p>
-          <progress id="crawl-progress" class="crawl-live__bar" max="1" value="0" aria-label="確認できた人数"></progress>
-        </div>
-      </div>
 
       <div id="not-following-back-section" class="account-section" hidden>
         <div class="section-header">
@@ -172,6 +165,18 @@
       <p id="empty-to-follow-back" class="empty-state" hidden>
         フォローされているけれど、フォローしていない人がここに表示されます。
       </p>
+
+      <!-- 上の結果は見えている1,000人の中のもの。その奥は、押したときだけ探す -->
+      <div id="deep-search" class="bulk-panel deep-search" hidden>
+        <p id="deep-search-intro" class="deep-search__intro">
+          上の結果は、note.comで見える新しい1,000人の中だけのものです。その奥にいる人も探せます（時間がかかります）。
+        </p>
+        <button type="button" id="deep-search-start">1,000人より奥も探す</button>
+        <div id="crawl-live" class="crawl-live" hidden>
+          <p id="crawl-search-status" class="crawl-live__status" role="status"></p>
+          <progress id="crawl-progress" class="crawl-live__bar" max="1" value="0" aria-label="確認できた人数"></progress>
+        </div>
+      </div>
     </section>
 
     <!-- 連携API用の欄。トークンを持つ人しか使えないので、いまは画面に出さない（2026-12-24）。

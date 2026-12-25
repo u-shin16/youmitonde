@@ -12,6 +12,9 @@ const cookieHelpToggle = document.getElementById("cookie-help-toggle");
 const cookieHelpBody = document.getElementById("cookie-help-body");
 const extensionsUrlCopy = document.getElementById("extensions-url-copy");
 const deepSearchPanel = document.getElementById("deep-search");
+const deepSearchStart = document.getElementById("deep-search-start");
+const deepSearchIntro = document.getElementById("deep-search-intro");
+const crawlLive = document.getElementById("crawl-live");
 let deepSearchRunning = false;
 const settledUrlnames = new Set(); // この画面で解除・フォローが済んだ人
 const DEEP_SEARCH_MAX_ROUNDS = 4; // 1回ぶん（約75分）で区切られるので、続きを自動で始める回数の上限
@@ -928,16 +931,33 @@ function renderResult(data) {
     );
   }
 
+  // 上の結果は見えている1,000人の中だけ。その奥は、結果の下のボタンを押したときだけ探す。
   // 壁に当たっていないなら探す先が無い。探す通信は拡張機能からしか送れない
   // （サーバーの1つのIPからまとめて投げるとnote.comにブロックされる）。
-  // チェックしたら、そのまま1,000人より奥も探す。押すボタンは増やさない。
   // 前の分がまだ探している最中なら、進み具合を出したままにする。
-  deepSearchPanel.hidden = !deepSearchRunning;
-  if (deepSearchRunning) cappedWarning.hidden = true;
-  else if (data.capped && extensionBridge.available) runDeepSearch();
+  if (deepSearchRunning) {
+    deepSearchPanel.hidden = false;
+    cappedWarning.hidden = true;
+    return;
+  }
+  deepSearchPanel.hidden = !data.capped;
+  deepSearchStart.textContent = "1,000人より奥も探す";
+  deepSearchStart.hidden = false;
+  deepSearchIntro.hidden = false;
+  crawlLive.hidden = true;
 }
 
-// 1,000人より奥を探す。チェックのあとに自動で始まり、中では2通りの探し方を続けて使う。
+deepSearchStart.addEventListener("click", () => {
+  if (!extensionBridge.available) {
+    crawlLive.hidden = false;
+    crawlProgress.hidden = true;
+    showCrawlStatus("1,000人より奥を探すには拡張機能「よう見とんで ヘルパー」が必要です。上の「Cookieの取得方法」から入れて、このページを再読み込みしてください", true);
+    return;
+  }
+  runDeepSearch();
+});
+
+// 1,000人より奥を探す。結果の下のボタンを押すと始まり、中では2通りの探し方を続けて使う。
 //   1. フォロー中の人たちのフォロー一覧をたどる（拡張機能 1.3 以上）。
 //      ログイン中に他人の一覧を読むと、並んでいる1人ずつに自分との関係が付いてくる。
 //   2. スキの履歴から候補を集めて、1人ずつ関係を確かめる。
@@ -951,6 +971,9 @@ async function runDeepSearch() {
   const urlname = checkedUrlname;
 
   deepSearchPanel.hidden = false;
+  deepSearchStart.hidden = true;
+  deepSearchIntro.hidden = true;
+  crawlLive.hidden = false;
   cappedWarning.hidden = true; // 「途中までしか確認できていません」は、これから探すので出さない
   crawlProgress.hidden = false;
   crawlProgress.removeAttribute("value"); // 人数が分かるまでは「動いている」表示にする
@@ -970,12 +993,17 @@ async function runDeepSearch() {
     followPanel.append(open(found.followBack));
   };
 
-  const finish = (message, isError) => {
+  // retry: 途中で止まったとき。ボタンをもう一度出して、続きから探せるようにする。
+  const finish = (message, isError, retry = isError) => {
     deepSearchRunning = false;
     if (checkedUrlname !== urlname) return;
     flush();
     showCrawlStatus(message, isError);
     crawlProgress.hidden = true;
+    if (retry) {
+      deepSearchStart.textContent = "続きから探す";
+      deepSearchStart.hidden = false;
+    }
   };
 
   const canCrawl = isVersionAtLeast(extensionBridge.version, CRAWL_MIN_EXTENSION_VERSION);
@@ -1022,7 +1050,7 @@ async function runDeepSearch() {
 
   // たどって届いたなら、スキの履歴まで見る必要はない。
   if (canCrawl && reason !== "exhausted") {
-    finish(withCount(reason === "budget" ? "いったん止めました。もう一度チェックすると続きから探します。" : "探し終わりました。"), false);
+    finish(withCount(reason === "budget" ? "いったん止めました。もう一度押すと続きから探します。" : "探し終わりました。"), false, reason === "budget");
     return;
   }
 

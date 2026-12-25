@@ -858,3 +858,31 @@ body {
   opacity: 0.6;
   cursor: not-allowed;
 }
+
+/* 結果の下の「1,000人より奥も探す」 */
+.deep-search__intro {
+  margin: 0 0 12px;
+  font-size: 0.9rem;
+  line-height: 1.7;
+  color: var(--muted);
+}
+
+#deep-search-start {
+  padding: 10px 16px;
+  border-radius: 8px;
+  border: none;
+  background: var(--green);
+  color: #fff;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+#deep-search-start:hover {
+  background: var(--green-dark);
+}
+
+#deep-search-start[hidden],
+.deep-search__intro[hidden],
+.crawl-live__bar[hidden] {
+  display: none;
+}
