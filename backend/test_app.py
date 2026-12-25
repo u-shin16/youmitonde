@@ -871,11 +871,6 @@ class FollowActionEndpointTest(unittest.TestCase):
     def setUp(self):
         app_module.app.config["TESTING"] = True
         self.client = app_module.app.test_client()
-        # ここのテストは解除を送ったあとの扱いを見る。解除の直前の見直しは
-        # UnfollowSafetyTest で確かめるので、ここでは「解除してよい」で通す。
-        refusal = patch.object(app_module, "unfollow_refusal", return_value=None)
-        refusal.start()
-        self.addCleanup(refusal.stop)
 
     def test_unfollow_confirms_success_despite_bad_status_when_state_already_changed(self):
         class FakeResponse:
@@ -1382,63 +1377,6 @@ class DeepCandidatesTest(unittest.TestCase):
     def test_username_is_required(self):
         response = self.client.post("/api/deep-candidates", json={})
         self.assertEqual(response.status_code, 400)
-
-
-class UnfollowSafetyTest(unittest.TestCase):
-    """フォローしてくれている人は絶対に解除しない。"""
-
-    def setUp(self):
-        app_module.app.config["TESTING"] = True
-        self.client = app_module.app.test_client()
-
-    def unfollow(self, relation):
-        sent = []
-
-        class FakeResponse:
-            status_code = 200
-
-        class FakeSession:
-            def request(self, method, url, headers=None, timeout=None):
-                sent.append((method, url))
-                return FakeResponse()
-
-        def fake_fetch_creator(_session, urlname, headers=None):
-            if isinstance(relation, Exception):
-                raise relation
-            return relation
-
-        with patch.object(app_module.requests, "Session", return_value=FakeSession()), patch.object(
-            app_module, "fetch_creator", side_effect=fake_fetch_creator
-        ), patch.object(app_module.time, "sleep"):
-            res = self.client.post(
-                "/api/unfollow",
-                json={"cookieHeader": "session=ok", "targets": [{"key": "k1", "urlname": "someone"}]},
-            )
-        return res.get_json()["results"][0], sent
-
-    def test_never_unfollows_someone_who_follows_back(self):
-        result, sent = self.unfollow({"isFollowing": True, "isFollowed": True})
-        self.assertEqual(sent, [])
-        self.assertFalse(result["success"])
-        self.assertIn("フォローしてくれている", result["error"])
-
-    def test_does_not_unfollow_when_relation_is_unknown(self):
-        for relation in (
-            {"isFollowing": True},  # isFollowed が応答に無い
-            {"isFollowing": True, "isFollowed": None},
-            {"isFollowing": False, "isFollowed": False},  # ログアウト時は両方falseで返る
-            None,  # アカウントが見つからない
-            app_module.NoteApiError("失敗"),
-        ):
-            result, sent = self.unfollow(relation)
-            self.assertEqual(sent, [], relation)
-            self.assertFalse(result["success"], relation)
-
-    def test_unfollows_only_when_confirmed_not_followed(self):
-        result, sent = self.unfollow({"isFollowing": True, "isFollowed": False})
-        self.assertEqual(len(sent), 1)
-        self.assertEqual(sent[0][0], "DELETE")
-        self.assertTrue(result["success"])
 
 
 if __name__ == "__main__":

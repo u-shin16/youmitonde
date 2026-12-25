@@ -293,33 +293,6 @@ body {
   margin-bottom: 14px;
 }
 
-/* 1,000人より奥を探している間の「○人 / ○人」 */
-.crawl-live__status {
-  margin: 0 0 8px;
-  font-size: 0.95rem;
-  font-weight: 700;
-  line-height: 1.7;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-}
-
-.crawl-live__status.error {
-  color: var(--danger);
-}
-
-.crawl-live__bar {
-  display: block;
-  width: 100%;
-  height: 8px;
-  accent-color: var(--green-dark);
-}
-
-.cookie-method__sub {
-  margin: 16px 0 6px;
-  font-size: 0.9rem;
-  color: var(--text);
-}
-
 .settings-toggle {
   width: 100%;
   text-align: left;

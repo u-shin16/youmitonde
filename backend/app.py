@@ -915,29 +915,6 @@ def verify_action_applied(session, cookie_header, urlname, method):
     return detail.get("isFollowing") == expected_following
 
 
-def unfollow_refusal(session, cookie_header, urlname):
-    """解除してはいけない理由を返す。解除してよいときだけNone。
-
-    フォローしてくれている人は絶対に解除しない。一覧の印は読んだ時点のもので、
-    そのあとフォローを返してくれた人が混ざりうるので、解除の直前に必ず今の関係を
-    見直す。「フォローされていない」とはっきり確認できたときだけ解除を通し、
-    確認できなかった場合（通信の失敗、応答の形が変わった等）も解除しない。
-    """
-    if not urlname:
-        return "相手を特定できなかったので解除しませんでした"
-    try:
-        detail = fetch_creator(session, urlname, headers=request_headers(cookie_header))
-    except (NoteApiError, requests.RequestException):
-        return "今の関係を確認できなかったので解除しませんでした"
-    if detail is None:
-        return "アカウントが見つかりませんでした"
-    if detail.get("isFollowed") is True:
-        return "フォローしてくれている人なので解除しませんでした"
-    if detail.get("isFollowed") is not False or detail.get("isFollowing") is not True:
-        return "今の関係を確認できなかったので解除しませんでした"
-    return None
-
-
 def perform_follow_action(cookie_header, targets, method):
     # NOTE: /api/v3/users/{key}/following is not officially documented by note.com.
     # Reverse-engineered from a live captured request: the path segment is the
@@ -964,12 +941,6 @@ def perform_follow_action(cookie_header, targets, method):
         if not key:
             results.append({"urlname": urlname, "success": False, "error": "keyが取得できませんでした"})
             continue
-
-        if method == "DELETE":
-            refusal = unfollow_refusal(session, cookie_header, urlname)
-            if refusal:
-                results.append({"urlname": urlname, "success": False, "skipped": True, "error": refusal})
-                continue
 
         url = f"{NOTE_FOLLOW_API_BASE}/{key}/following"
         resp = None

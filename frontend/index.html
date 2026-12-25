@@ -78,19 +78,6 @@
               <li>すでに古い版を入れている場合は、カードの更新ボタン（⟳）を押して読み込み直す</li>
               <li>読み込んだら、このページを再読み込みする</li>
             </ol>
-            <h4 class="cookie-method__sub">フォローが1,000人より多いとき</h4>
-            <p>
-              note.comの一覧に出るのは新しい1,000人までです。拡張機能があれば、チェックしたときにそのまま、
-              フォロー中の人たちのフォロー一覧やスキの履歴をたどって、その奥にいる人も探します。
-              見つかった人は「フォローバックされていない人一覧」に足されます。
-            </p>
-            <ul class="cookie-steps">
-              <li>チェックする前に、別のタブでnote.comを開き、調べるアカウントでログインしておく</li>
-              <li>探している間は、このページとnote.comのタブを開いたままにする</li>
-              <li>時間がかかります（1,000人見つけるのに10〜20分ほど）</li>
-              <li>途中で止まっても、24時間以内ならもう一度チェックすると続きから始まる</li>
-              <li>誰の一覧にも出てこない人は見つけられないため、全員とは限りません</li>
-            </ul>
           </section>
           <section class="cookie-method">
             <div class="cookie-method__header">
@@ -120,16 +107,20 @@
     <section id="result" class="result" hidden>
       <div id="profile-card" class="profile-card"></div>
       <p id="capped-warning" class="warning" hidden>
-        フォロー/フォロワーが多いアカウントのため、note.com側の上限により一部しか確認できていない可能性があります。
+        ⚠️ フォロー/フォロワーが多いアカウントのため、note.com側の上限により一部しか確認できていない可能性があります。
       </p>
       <p id="auth-warning" class="warning auth-warning" hidden></p>
 
-      <div id="deep-search" class="bulk-panel deep-search" hidden>
-        <button type="button" id="deep-search-start" class="settings-toggle small" hidden>1,000人より奥も探す（開発者用）</button>
-        <div id="crawl-live" class="crawl-live">
-          <p id="crawl-search-status" class="crawl-live__status" role="status"></p>
-          <progress id="crawl-progress" class="crawl-live__bar" max="1" value="0" aria-label="確認できた人数"></progress>
-        </div>
+      <div id="deep-search" class="bulk-panel" hidden>
+        <h2 class="section-title">1,000人の壁の先を探す</h2>
+        <p>
+          note.comはフォロー/フォロワーの一覧を1,000人ぶんまでしか返しません。
+          ただし「スキ」の履歴にはこの上限がないので、スキのやりとりがあった人なら、
+          1,000人より奥にいてもここから見つけられます。
+          交流のない人は見つけられないため、全員ではありません。
+        </p>
+        <button type="button" id="deep-search-button">もっと探す</button>
+        <p id="deep-search-status" class="status" hidden></p>
       </div>
 
       <div id="not-following-back-section" class="account-section" hidden>
@@ -150,7 +141,7 @@
         </div>
       </div>
       <p id="empty-not-following-back" class="empty-state" hidden>
-        フォローしているけれど、フォローされていない人がここに表示されます。
+        全員フォローバックしてくれています！良い関係ですね🎉
       </p>
 
       <div id="to-follow-back-section" class="account-section" hidden>
@@ -171,13 +162,11 @@
         </div>
       </div>
       <p id="empty-to-follow-back" class="empty-state" hidden>
-        フォローされているけれど、フォローしていない人がここに表示されます。
+        フォロー返し忘れはなさそうです👍
       </p>
     </section>
 
-    <!-- 連携API用の欄。トークンを持つ人しか使えないので、いまは画面に出さない（2026-12-24）。
-         裏の仕組み（/api/kataomoi）と saved.js は残してある。出すときは hidden を外す。 -->
-    <div id="saved-panel" class="bulk-panel saved-panel" hidden>
+    <div id="saved-panel" class="bulk-panel saved-panel">
       <button type="button" id="saved-toggle" class="disclosure-toggle">保存済みの片思いリスト（連携用）</button>
       <div id="saved-body" hidden>
         <p class="saved-note">連携APIから保存されたリストを、note IDごとに表示します。見るには連携用のトークンが必要です。</p>
