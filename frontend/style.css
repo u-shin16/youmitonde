@@ -786,16 +786,3 @@ body {
   transition: background 0.15s ease;
 }
 .btn:hover { background: var(--green-dark); }
-
-/* 開発者用：フォロー一覧をたどって探している間の進み具合 */
-.dev-crawl__bar {
-  display: block;
-  width: 100%;
-  height: 8px;
-  margin-top: 10px;
-  accent-color: var(--green-dark);
-}
-
-.dev-crawl__bar[hidden] {
-  display: none;
-}

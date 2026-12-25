@@ -11,9 +11,6 @@ const cookieInput = document.getElementById("cookie-input");
 const cookieHelpToggle = document.getElementById("cookie-help-toggle");
 const cookieHelpBody = document.getElementById("cookie-help-body");
 const extensionsUrlCopy = document.getElementById("extensions-url-copy");
-const deepSearchPanel = document.getElementById("deep-search");
-const deepSearchButton = document.getElementById("deep-search-button");
-const deepSearchStatus = document.getElementById("deep-search-status");
 const toastEl = document.getElementById("toast");
 const REQUIRED_COOKIE_MESSAGE = "アカウントチェックにはnote.comのCookie文字列が必要です";
 const CHECK_COOLDOWN_AFTER_ACTION_SECONDS = 90;
@@ -62,9 +59,6 @@ const extensionBridge = (() => {
   return {
     get available() {
       return version !== null;
-    },
-    get version() {
-      return version;
     },
     run(action, targets, onProgress) {
       return new Promise((resolve, reject) => {
@@ -288,26 +282,6 @@ function createAccountPanel({
   const actionType = endpoint === "/api/unfollow" ? "unfollow" : "follow";
   let accounts = [];
   let blocked = false;
-  let lastUnknownCount = 0;
-
-  function paintList() {
-    countEl.textContent = lastUnknownCount > 0
-      ? `（${accounts.length}人 ／ ${lastUnknownCount.toLocaleString()}人は確認できませんでした）`
-      : `（${accounts.length}人）`;
-    listEl.innerHTML = accounts
-      .map(
-        (account) => `
-          <li data-urlname="${escapeHtml(account.urlname)}">
-            <input type="checkbox" class="account-checkbox" data-urlname="${escapeHtml(account.urlname)}">
-            <img src="${account.profileImage || DEFAULT_AVATAR}" alt="${escapeHtml(account.name)}">
-            <a href="${account.noteUrl}" target="_blank" rel="noopener noreferrer">${escapeHtml(account.name)}</a>
-            <span class="row-status"></span>
-          </li>
-        `
-      )
-      .join("");
-    updateButtonState();
-  }
 
   toggleEl.addEventListener("click", () => {
     bodyEl.hidden = !bodyEl.hidden;
@@ -512,23 +486,23 @@ function createAccountPanel({
 
       emptyEl.hidden = true;
       sectionEl.hidden = false;
-      lastUnknownCount = unknownCount;
-      paintList();
+      countEl.textContent = unknownCount > 0
+        ? `（${newAccounts.length}人 ／ ${unknownCount.toLocaleString()}人は確認できませんでした）`
+        : `（${newAccounts.length}人）`;
+      listEl.innerHTML = newAccounts
+        .map(
+          (account) => `
+          <li data-urlname="${escapeHtml(account.urlname)}">
+            <input type="checkbox" class="account-checkbox" data-urlname="${escapeHtml(account.urlname)}">
+            <img src="${account.profileImage || DEFAULT_AVATAR}" alt="${escapeHtml(account.name)}">
+            <a href="${account.noteUrl}" target="_blank" rel="noopener noreferrer">${escapeHtml(account.name)}</a>
+            <span class="row-status"></span>
+          </li>
+        `
+        )
+        .join("");
+      updateButtonState();
       return true;
-    },
-    // 1,000人の壁の先で見つかった人を、あとから同じ一覧へ足す。
-    append(extraAccounts) {
-      const known = new Set(accounts.map((a) => a.urlname));
-      const added = extraAccounts.filter((a) => a && a.urlname && !known.has(a.urlname));
-      if (added.length === 0) return 0;
-
-      accounts = accounts.concat(added);
-      emptyEl.hidden = true;
-      sectionEl.hidden = false;
-      paintList();
-      bodyEl.hidden = false;
-      toggleEl.textContent = "隠す";
-      return added.length;
     },
     renderUnavailable(message) {
       accounts = [];
@@ -799,9 +773,6 @@ function hideAll() {
   resultEl.hidden = true;
   cappedWarning.hidden = true;
   authWarningEl.hidden = true;
-  deepSearchPanel.hidden = true;
-  deepSearchStatus.hidden = true;
-  if (!devCrawlRunning) devCrawlPanel.hidden = true;
   unfollowPanel.render([]);
   followPanel.render([]);
   profileCard.innerHTML = "";
@@ -896,233 +867,6 @@ function renderResult(data) {
       data.toFollowBackScope || null
     );
   }
-
-  // 壁に当たっていないなら探す先が無い。候補の照合は拡張機能からしか送れない
-  // （サーバーの1つのIPからまとめて投げるとnote.comにブロックされる）。
-  deepSearchPanel.hidden = !(data.capped && extensionBridge.available);
-  deepSearchButton.disabled = false;
-  deepSearchStatus.hidden = true;
-
-  // 開発者モードのときだけ、フォロー一覧をたどって探す欄を出す
-  if (devMode && !devCrawlRunning) {
-    devCrawlUrlname = data.creator.urlname;
-    devCrawlPanel.hidden = !data.capped;
-    devCrawlButton.disabled = false;
-    devCrawlStatus.hidden = true;
-    devCrawlProgress.hidden = true;
-  }
-}
-
-// 1,000人の壁の先を探す。
-// 候補集めはサーバー（公開情報のみ・Cookie不要）、関係の判定は拡張機能から。
-// 判定は候補の人数ぶんnote.comへ問い合わせるので、サーバーからまとめて送ると
-// note.com前段のCloudFrontにIPごとブロックされる。
-deepSearchButton.addEventListener("click", async () => {
-  if (!extensionBridge.available) {
-    showDeepStatus("拡張機能が必要です。ページを再読み込みしてもう一度お試しください", true);
-    return;
-  }
-
-  deepSearchButton.disabled = true;
-  showDeepStatus("スキの履歴から候補を集めています…（1分ほどかかります）", false);
-
-  let candidates;
-  try {
-    const res = await fetch("/api/deep-candidates", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: input.value.trim(), cookieHeader: cookieInput.value.trim() }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      showDeepStatus(data.error || "候補を集められませんでした", true);
-      deepSearchButton.disabled = false;
-      return;
-    }
-    candidates = data.candidates || [];
-  } catch (err) {
-    showDeepStatus("通信に失敗しました。時間をおいてもう一度お試しください", true);
-    deepSearchButton.disabled = false;
-    return;
-  }
-
-  if (candidates.length === 0) {
-    showDeepStatus("スキのやりとりから見つかる人は、すべて一覧に出ている人でした", false);
-    deepSearchButton.disabled = false;
-    return;
-  }
-
-  const estimatedMinutes = Math.max(1, Math.round((candidates.length * 0.4) / 60));
-  showDeepStatus(
-    `${candidates.length.toLocaleString()}人の候補が見つかりました。1人ずつ関係を確認します（約${estimatedMinutes}分。この画面は開いたままにしてください）`,
-    false
-  );
-
-  const oneWay = [];
-  const followBack = [];
-  let checked = 0;
-
-  try {
-    await extensionBridge.run("relations", candidates, (result) => {
-      checked += 1;
-      if (result.isFollowing && !result.isFollowed) oneWay.push(toDeepAccount(result));
-      else if (result.isFollowed && !result.isFollowing) followBack.push(toDeepAccount(result));
-      if (checked % 10 === 0 || checked === candidates.length) {
-        showDeepStatus(
-          `確認中…（${checked.toLocaleString()}/${candidates.length.toLocaleString()}人）` +
-            ` 片思い${oneWay.length}人・フォロー返し忘れ${followBack.length}人`,
-          false
-        );
-      }
-    });
-  } catch (err) {
-    showDeepStatus(err.message || "確認の途中で止まりました", true);
-    deepSearchButton.disabled = false;
-    return;
-  }
-
-  const addedOneWay = unfollowPanel.append(oneWay);
-  const addedFollowBack = followPanel.append(followBack);
-
-  showDeepStatus(
-    `${candidates.length.toLocaleString()}人を確認しました。` +
-      `隠れていた片思い${addedOneWay}人、フォロー返し忘れ${addedFollowBack}人を一覧に追加しました。` +
-      "スキのやりとりが無い人は見つけられないため、これで全員ではありません。",
-    false
-  );
-  deepSearchButton.disabled = false;
-});
-
-// ---- 開発者モード ----------------------------------------------------------
-// フォロー一覧をたどって1,000人の壁の先を探す機能は、開発者だけが使う。
-// 一度 ?dev=1 を付けて開くとこのブラウザで有効になり、?dev=0 で戻る。
-// 一般の人の画面・動きには関わらない。
-const DEV_MODE_KEY = "mitondeDevMode";
-const DEV_CRAWL_MIN_EXTENSION_VERSION = "1.8"; // 探索（crawl）が入っている拡張機能の版
-const DEV_CRAWL_MAX_ROUNDS = 4; // 1回ぶん（約50〜75分）で区切られるので、続きを自動で始める回数の上限
-const devMode = (() => {
-  try {
-    const params = new URLSearchParams(location.search);
-    if (params.has("dev")) {
-      if (params.get("dev") === "1") localStorage.setItem(DEV_MODE_KEY, "1");
-      else localStorage.removeItem(DEV_MODE_KEY);
-      params.delete("dev");
-      const rest = params.toString();
-      history.replaceState(null, "", location.pathname + (rest ? `?${rest}` : "") + location.hash);
-    }
-    return localStorage.getItem(DEV_MODE_KEY) === "1";
-  } catch (err) {
-    return false;
-  }
-})();
-const devCrawlPanel = document.getElementById("dev-crawl");
-const devCrawlButton = document.getElementById("dev-crawl-button");
-const devCrawlStatus = document.getElementById("dev-crawl-status");
-const devCrawlProgress = document.getElementById("dev-crawl-progress");
-let devCrawlRunning = false;
-let devCrawlUrlname = null;
-
-function isVersionAtLeast(version, minimum) {
-  const a = String(version || "").split(".").map(Number);
-  const b = minimum.split(".").map(Number);
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    const diff = (a[i] || 0) - (b[i] || 0);
-    if (diff !== 0) return diff > 0;
-  }
-  return true;
-}
-
-function showDevCrawlStatus(message, isError) {
-  devCrawlStatus.hidden = false;
-  devCrawlStatus.className = isError ? "status error" : "status";
-  devCrawlStatus.textContent = message;
-}
-
-devCrawlButton.addEventListener("click", async () => {
-  if (devCrawlRunning || !devCrawlUrlname) return;
-  if (!extensionBridge.available) {
-    showDevCrawlStatus("拡張機能「よう見とんで ヘルパー」が見つかりません。拡張機能を有効にして、このページを再読み込みしてください", true);
-    return;
-  }
-  if (!isVersionAtLeast(extensionBridge.version, DEV_CRAWL_MIN_EXTENSION_VERSION)) {
-    showDevCrawlStatus(`拡張機能が古いです（${extensionBridge.version}）。新しいZIPで入れ直して、このページを再読み込みしてください`, true);
-    return;
-  }
-
-  const urlname = devCrawlUrlname;
-  devCrawlRunning = true;
-  devCrawlButton.disabled = true;
-  devCrawlProgress.hidden = false;
-  devCrawlProgress.removeAttribute("value"); // 人数が分かるまでは「動いている」表示
-  showDevCrawlStatus("探しています…（note.comのタブを開いたままにしてください）", false);
-
-  const found = { oneWay: new Map(), followBack: new Map() };
-  let countText = "";
-  const withCount = (text) => (countText ? `${text} ${countText}` : text);
-  const flush = () => {
-    unfollowPanel.append([...found.oneWay.values()]);
-    followPanel.append([...found.followBack.values()]);
-  };
-
-  let reason = null;
-  try {
-    for (let round = 0; round < DEV_CRAWL_MAX_ROUNDS; round += 1) {
-      reason = null;
-      await extensionBridge.run("crawl", [{ urlname }], (result) => {
-        if (result.kind === "person") {
-          found.oneWay.delete(result.urlname);
-          found.followBack.delete(result.urlname);
-          if (found[result.category]) found[result.category].set(result.urlname, toDeepAccount(result));
-          return;
-        }
-        if (result.kind === "wait") {
-          const minutes = Math.ceil(result.remainingMs / 60000);
-          showDevCrawlStatus(`note.comに止められたので待っています（あと約${minutes}分）`, false);
-          return;
-        }
-        if (result.kind === "stats") {
-          countText = `${result.confirmed.toLocaleString()}人 / ${result.followingCount.toLocaleString()}人`;
-          devCrawlProgress.max = result.followingCount;
-          devCrawlProgress.value = Math.min(result.confirmed, result.followingCount);
-          flush();
-          if (result.final) reason = result.reason;
-          else showDevCrawlStatus(withCount("探しています…"), false);
-        }
-      });
-      if (reason !== "budget") break;
-    }
-    flush();
-    showDevCrawlStatus(
-      withCount(
-        (reason === "budget" ? "いったん止めました。もう一度押すと続きから探します。" : "探し終わりました。") +
-          `片思い${found.oneWay.size}人・フォロー返し忘れ${found.followBack.size}人。`
-      ),
-      false
-    );
-  } catch (err) {
-    flush();
-    showDevCrawlStatus(withCount(err.message || "途中で止まりました"), true);
-  } finally {
-    devCrawlRunning = false;
-    devCrawlButton.disabled = false;
-    devCrawlProgress.hidden = true;
-  }
-});
-
-function toDeepAccount(result) {
-  return {
-    key: result.key,
-    urlname: result.urlname,
-    name: result.name || result.urlname,
-    profileImage: result.profileImage,
-    noteUrl: `https://note.com/${result.urlname}`,
-  };
-}
-
-function showDeepStatus(message, isError) {
-  deepSearchStatus.hidden = false;
-  deepSearchStatus.className = isError ? "status error" : "status";
-  deepSearchStatus.textContent = message;
 }
 
 function escapeHtml(str) {
