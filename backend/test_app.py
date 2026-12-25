@@ -871,6 +871,11 @@ class FollowActionEndpointTest(unittest.TestCase):
     def setUp(self):
         app_module.app.config["TESTING"] = True
         self.client = app_module.app.test_client()
+        # ここのテストは解除を送ったあとの扱いを見る。解除の直前の見直しは
+        # UnfollowSafetyTest で確かめるので、ここでは「解除してよい」で通す。
+        refusal = patch.object(app_module, "unfollow_refusal", return_value=None)
+        refusal.start()
+        self.addCleanup(refusal.stop)
 
     def test_unfollow_confirms_success_despite_bad_status_when_state_already_changed(self):
         class FakeResponse:
@@ -1379,5 +1384,123 @@ class DeepCandidatesTest(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
 
 
+class UnfollowSafetyTest(unittest.TestCase):
+    """フォローしてくれている人は絶対に解除しない。"""
+
+    def setUp(self):
+        app_module.app.config["TESTING"] = True
+        self.client = app_module.app.test_client()
+
+    def unfollow(self, relation):
+        sent = []
+
+        class FakeResponse:
+            status_code = 200
+
+        class FakeSession:
+            def request(self, method, url, headers=None, timeout=None):
+                sent.append((method, url))
+                return FakeResponse()
+
+        def fake_fetch_creator(_session, urlname, headers=None):
+            if isinstance(relation, Exception):
+                raise relation
+            return relation
+
+        with patch.object(app_module.requests, "Session", return_value=FakeSession()), patch.object(
+            app_module, "fetch_creator", side_effect=fake_fetch_creator
+        ), patch.object(app_module.time, "sleep"):
+            res = self.client.post(
+                "/api/unfollow",
+                json={"cookieHeader": "session=ok", "targets": [{"key": "k1", "urlname": "someone"}]},
+            )
+        return res.get_json()["results"][0], sent
+
+    def test_never_unfollows_someone_who_follows_back(self):
+        result, sent = self.unfollow({"isFollowing": True, "isFollowed": True})
+        self.assertEqual(sent, [])
+        self.assertFalse(result["success"])
+        self.assertIn("フォローしてくれている", result["error"])
+
+    def test_does_not_unfollow_when_relation_is_unknown(self):
+        for relation in (
+            {"isFollowing": True},  # isFollowed が応答に無い
+            {"isFollowing": True, "isFollowed": None},
+            {"isFollowing": False, "isFollowed": False},  # ログアウト時は両方falseで返る
+            None,  # アカウントが見つからない
+            app_module.NoteApiError("失敗"),
+        ):
+            result, sent = self.unfollow(relation)
+            self.assertEqual(sent, [], relation)
+            self.assertFalse(result["success"], relation)
+
+    def test_unfollows_only_when_confirmed_not_followed(self):
+        result, sent = self.unfollow({"isFollowing": True, "isFollowed": False})
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][0], "DELETE")
+        self.assertTrue(result["success"])
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class KataomoiApiTest(unittest.TestCase):
+    TOKEN = "test-token-for-unit-tests"
+
+    def setUp(self):
+        import tempfile
+
+        app_module.app.config["TESTING"] = True
+        self.client = app_module.app.test_client()
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.env = patch.dict(
+            app_module.os.environ,
+            {app_module.API_TOKEN_ENV: self.TOKEN, app_module.DATA_DIR_ENV: self.tmpdir.name},
+        )
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmpdir.cleanup()
+
+    def post(self, body, token=None):
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        return self.client.post("/api/kataomoi", json=body, headers=headers)
+
+    def test_rejects_missing_and_wrong_token(self):
+        body = {"noteId": "me", "followings": ["a"], "followers": []}
+        self.assertEqual(self.post(body).status_code, 401)
+        self.assertEqual(self.post(body, token="wrong").status_code, 401)
+        self.assertEqual(self.client.get("/api/kataomoi/me").status_code, 401)
+
+    def test_disabled_when_token_not_configured(self):
+        with patch.dict(app_module.os.environ, {app_module.API_TOKEN_ENV: ""}):
+            response = self.post({"noteId": "me", "followings": [], "followers": []}, token="anything")
+        self.assertEqual(response.status_code, 503)
+
+    def test_computes_saves_and_reads_back(self):
+        body = {
+            "noteId": "Me",
+            "followings": ["alice", "Bob", {"urlname": "carol", "name": "キャロル"}, "https://note.com/eve/"],
+            "followers": ["bob", "zed"],
+        }
+        response = self.post(body, token=self.TOKEN)
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertEqual(data["count"], 3)
+        self.assertEqual([a["urlname"] for a in data["kataomoi"]], ["alice", "carol", "eve"])
+        self.assertEqual(data["followingCount"], 4)
+        self.assertEqual(data["followerCount"], 2)
+
+        saved = self.client.get("/api/kataomoi/me", headers={"X-Mitonde-Token": self.TOKEN})
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.get_json()["kataomoi"], data["kataomoi"])
+
+    def test_rejects_bad_payload(self):
+        self.assertEqual(self.post({"noteId": "", "followings": [], "followers": []}, token=self.TOKEN).status_code, 400)
+        self.assertEqual(self.post({"noteId": "me", "followings": "a", "followers": []}, token=self.TOKEN).status_code, 400)
+
+    def test_unknown_note_id_is_404(self):
+        response = self.client.get("/api/kataomoi/nobody", headers={"Authorization": f"Bearer {self.TOKEN}"})
+        self.assertEqual(response.status_code, 404)

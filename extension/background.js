@@ -12,6 +12,8 @@
 // note.comのタブの中で実行すれば同一オリジンになり、Cookie・Origin・Refererが
 // すべて本物と同じになる。
 
+importScripts("crawl.js");
+
 const PORT_NAME = "youmitonde-action";
 const FOLLOW_API_BASE = "https://note.com/api/v3/users";
 const CREATOR_API_BASE = "https://note.com/api/v2/creators";
@@ -22,6 +24,10 @@ const RETRY_DELAY_MS = 5000; // 429/5xxを1回だけ待って投げ直す
 const MAX_TARGETS = 500;
 const TAB_READY_TIMEOUT_MS = 20000;
 const TAB_POLL_INTERVAL_MS = 300;
+const PRECHECK_DELAY_MS = 600; // 解除の直前に関係を見直してから、解除を送るまでの間隔
+const CRAWL_STORAGE_PREFIX = "crawl:";
+const CRAWL_SLOW_KEY = "crawlSlowUntil"; // 止められたあと、いつまで間隔を広げておくか
+const CRAWL_SLOW_DAYS = 7;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -35,7 +41,8 @@ chrome.runtime.onConnect.addListener((port) => {
 
   port.onMessage.addListener((message) => {
     if (!message || message.type !== "action") return;
-    const job = message.action === "relations" ? runRelations : runAction;
+    const jobs = { relations: runRelations, crawl: runCrawl };
+    const job = jobs[message.action] || runAction;
     job(message, port, state).catch((err) => {
       post(port, state, { type: "error", requestId: message.requestId, error: err.message });
     });
@@ -63,7 +70,13 @@ async function runAction({ requestId, action, targets }, port, state) {
     for (let index = 0; index < targets.length; index += 1) {
       if (state.disconnected) return; // 画面が閉じられた。これ以上note.comを叩かない
       if (index > 0) await sleep(ACTION_DELAY_MS);
-      const result = await sendFollowRequest(tab.id, targets[index], method);
+      const result =
+        action === "unfollow"
+          ? await unfollowIfStillOneWay(tab.id, targets[index])
+          : await sendFollowRequest(tab.id, targets[index], method);
+      if (result && result.success && result.urlname) {
+        await rememberRelationChange(result.urlname, action === "follow");
+      }
       post(port, state, { type: "progress", requestId, result });
     }
   } finally {
@@ -72,6 +85,94 @@ async function runAction({ requestId, action, targets }, port, state) {
         await chrome.tabs.remove(tab.id);
       } catch (err) {
         // 利用者が先に閉じた場合。何もしない
+      }
+    }
+  }
+
+  post(port, state, { type: "done", requestId });
+}
+
+// フォローしてくれている人は絶対に解除しない。
+// 一覧の印は読んだ時点のもので、そのあとフォローを返してくれた人が混ざりうるので、
+// 解除を送る直前に必ず今の関係を1人ずつ見直す。「フォローされていない」とはっきり
+// 確認できたときだけ解除を送り、確認できなかった場合（通信の失敗、ログアウト、
+// 応答の形が変わった等）も解除しない。
+async function unfollowIfStillOneWay(tabId, target) {
+  const urlname = (target && target.urlname) || null;
+  const refuse = (error) => ({ urlname, success: false, skipped: true, error });
+  if (!urlname) return refuse("相手を特定できなかったので解除しませんでした");
+
+  const relation = await fetchRelation(tabId, target);
+  if (relation.gone) return refuse("アカウントが見つかりませんでした");
+  if (relation.error) return refuse(`今の関係を確認できなかったので解除しませんでした（${relation.error}）`);
+  if (relation.isFollowed === true) return refuse("フォローしてくれている人なので解除しませんでした");
+  if (relation.isFollowed !== false || relation.isFollowing !== true) {
+    return refuse("今の関係を確認できなかったので解除しませんでした");
+  }
+  await sleep(PRECHECK_DELAY_MS);
+  return sendFollowRequest(tabId, target, "DELETE");
+}
+
+// フォロー/解除が成功したら、探索の途中経過にも反映する。
+// これをしないと、解除した人が古い印のまま「フォロー中でフォローされていない人」として
+// 次の探索でまた出てきてしまう。
+const relationChanges = new Map(); // urlname → 今フォロー中か（探索が動いている間の分）
+async function rememberRelationChange(urlname, isFollowing) {
+  relationChanges.set(urlname, isFollowing);
+  try {
+    const all = await chrome.storage.local.get(null);
+    const updates = {};
+    Object.keys(all).forEach((storageKey) => {
+      if (!storageKey.startsWith(CRAWL_STORAGE_PREFIX)) return;
+      const snapshot = all[storageKey];
+      if (!snapshot || !Array.isArray(snapshot.people)) return;
+      let touched = false;
+      snapshot.people.forEach((person) => {
+        if (person.urlname === urlname && person.isFollowing !== isFollowing) {
+          person.isFollowing = isFollowing;
+          touched = true;
+        }
+      });
+      if (touched) updates[storageKey] = snapshot;
+    });
+    if (Object.keys(updates).length > 0) await chrome.storage.local.set(updates);
+  } catch (err) {
+    // 途中経過を直せなくても、フォロー/解除そのものは成功している
+  }
+}
+
+// 1,000人の壁の先を、他人のフォロー一覧をたどって探す（中身は crawl.js）。
+// 読み取りだけ。途中経過は拡張機能の中に保存し、止まっても次回は続きから始める。
+// 保存するのは一覧に出てきた公開情報と関係の印だけで、Cookieは保存しない。
+async function runCrawl({ requestId, targets }, port, state) {
+  const username = targets && targets[0] && targets[0].urlname;
+  if (!username) throw new Error("note IDが分かりませんでした");
+
+  const storageKey = CRAWL_STORAGE_PREFIX + String(username).toLowerCase();
+  // 前に1秒間隔で止められたことがあれば、しばらくは1.5秒で読む。
+  const slowUntil = (await chrome.storage.local.get(CRAWL_SLOW_KEY))[CRAWL_SLOW_KEY] || 0;
+  const options = Date.now() < slowUntil ? { delayMs: CRAWL_DEFAULTS.safeDelayMs } : {};
+  const tab = await acquireNoteTab();
+  try {
+    await crawlFollowGraph({
+      options,
+      overrides: () => relationChanges,
+      onBlocked: () => chrome.storage.local.set({ [CRAWL_SLOW_KEY]: Date.now() + CRAWL_SLOW_DAYS * 24 * 60 * 60 * 1000 }),
+      username,
+      fetchJson: (url) => callInNoteTab(tab.id, url, "GET"),
+      sleep,
+      emit: (result) => post(port, state, { type: "progress", requestId, result }),
+      load: async () => (await chrome.storage.local.get(storageKey))[storageKey] || null,
+      save: (snapshot) => chrome.storage.local.set({ [storageKey]: snapshot }),
+      clear: () => chrome.storage.local.remove(storageKey),
+      cancelled: () => state.disconnected,
+    });
+  } finally {
+    if (tab.created) {
+      try {
+        await chrome.tabs.remove(tab.id);
+      } catch (err) {
+        // 利用者が先に閉じた場合
       }
     }
   }
@@ -131,8 +232,10 @@ async function fetchRelation(tabId, target) {
     key: data.key,
     name: data.nickname || data.name || urlname,
     profileImage: data.userProfileImagePath,
-    isFollowing: data.isFollowing === true,
-    isFollowed: data.isFollowed === true,
+    // 応答にこの項目が無いときは「分からない」（null）にする。false と決めつけると、
+    // フォローしてくれている人を「されていない」と読み違えるおそれがある。
+    isFollowing: typeof data.isFollowing === "boolean" ? data.isFollowing : null,
+    isFollowed: typeof data.isFollowed === "boolean" ? data.isFollowed : null,
   };
 }
 
